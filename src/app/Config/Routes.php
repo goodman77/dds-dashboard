@@ -10,6 +10,10 @@ $routes->get('/', function () {
 
 service('auth')->routes($routes);
 
+// Emergency migrate for hosts without SSH (protected by setup.migrateKey in .env).
+$routes->get('setup/migrate', 'Setup::migrate');
+$routes->post('setup/migrate', 'Setup::migrate');
+
 $routes->group('', ['filter' => 'session'], static function ($routes) {
     $routes->get('dashboard', 'Dashboard::index');
     $routes->get('inventory', 'BinLocations::index');
