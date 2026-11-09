@@ -42,6 +42,24 @@ class InventoryShopifyQtySyncJobModel extends Model
             ->first();
     }
 
+    public function getRunning(): ?array
+    {
+        $this->builder = null;
+
+        return $this->where('status', 'running')
+            ->orderBy('id', 'ASC')
+            ->first();
+    }
+
+    public function getOldestQueued(): ?array
+    {
+        $this->builder = null;
+
+        return $this->where('status', 'queued')
+            ->orderBy('id', 'ASC')
+            ->first();
+    }
+
     /**
      * @return list<array<string, mixed>>
      */

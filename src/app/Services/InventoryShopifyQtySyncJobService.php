@@ -89,6 +89,66 @@ class InventoryShopifyQtySyncJobService
         ];
     }
 
+    /**
+     * Cron entrypoint: run the next queued Shopify qty sync job (shared hosting safe).
+     *
+     * @return array{processed: bool, action: string, job_id?: int, message: string}
+     */
+    public function processQueue(): array
+    {
+        $this->recoverStaleRunningJobs();
+
+        $running = $this->jobs->getRunning();
+
+        if ($running !== null) {
+            return [
+                'processed' => false,
+                'action'    => 'busy',
+                'job_id'    => (int) $running['id'],
+                'message'   => sprintf('Shopify qty sync job %d is already running.', $running['id']),
+            ];
+        }
+
+        $queued = $this->jobs->getOldestQueued();
+
+        if ($queued === null) {
+            return [
+                'processed' => false,
+                'action'    => 'idle',
+                'message'   => 'No queued Shopify qty sync jobs.',
+            ];
+        }
+
+        $jobId = (int) $queued['id'];
+
+        if ($this->spawnBackgroundJob($jobId)) {
+            return [
+                'processed' => true,
+                'action'    => 'started',
+                'job_id'    => $jobId,
+                'message'   => sprintf('Shopify qty sync job %d started in the background.', $jobId),
+            ];
+        }
+
+        try {
+            $this->run($jobId);
+        } catch (\Throwable $exception) {
+            return [
+                'processed' => true,
+                'action'    => 'failed',
+                'job_id'    => $jobId,
+                'message'   => $exception->getMessage(),
+            ];
+        }
+
+        return [
+            'processed' => true,
+            'action'    => 'completed',
+            'job_id'    => $jobId,
+            'message'   => sprintf('Shopify qty sync job %d finished.', $jobId),
+        ];
+    }
+
     public function run(int $jobId): void
     {
         $job = $this->jobs->find($jobId);
