@@ -48,6 +48,8 @@ $routes->group('', ['filter' => 'session'], static function ($routes) {
     $routes->get('reports', static fn () => redirect()->to('/logs'));
     $routes->get('settings', 'Settings::index');
     $routes->post('settings', 'Settings::update');
+    $routes->post('settings/migrate', 'Settings::migrate', ['filter' => 'group:admin']);
+    $routes->post('settings/clear-cache', 'Settings::clearCache', ['filter' => 'group:admin']);
     $routes->get('users', 'Users::index', ['filter' => 'group:admin']);
     $routes->post('users', 'Users::store', ['filter' => 'group:admin']);
     $routes->get('users/(:num)', 'Users::show/$1', ['filter' => 'group:admin']);
