@@ -15,6 +15,8 @@ class Dashboard extends BaseController
         $logs      = model(ActivityLogModel::class);
         $threshold = service('appSettings')->lowStockThreshold();
 
+        $shopifyStats = $inventory->getShopifyInStats();
+
         return view('dashboard/index', [
             'title'             => 'Dashboard',
             'totalRows'         => $inventory->countAllResults(),
@@ -23,9 +25,11 @@ class Dashboard extends BaseController
             'lowStockThreshold' => $threshold,
             'lastSyncedAt'      => $inventory->getLastSyncedAt(),
             'net32Stats'        => $inventory->getNet32Stats(),
+            'shopifyInStats'    => $shopifyStats,
             'lastNet32Check'    => $inventory->getLastNet32CheckedAt(),
             'lastShipStationCheck' => $inventory->getLastShipStationCheckedAt(),
-            'sheetCount'        => count($inventory->getSheetNames()),
+            'lastShopifyCheck'  => $inventory->getLastShopifyCheckedAt(),
+            'lastShopifyQtySync'=> $inventory->getLastShopifyQtySyncedAt(),
             'recentLogs'        => $logs->getRecent(5),
             'actionLabels'      => $logs->actionLabels(),
         ]);

@@ -90,6 +90,10 @@ class ActivityLogService
             $message .= ' Warnings: ' . implode(' ', array_slice($errors, 0, 2));
         }
 
+        if (! empty($result['report_file'])) {
+            $message .= ' CSV report ready to download.';
+        }
+
         return $message;
     }
 
@@ -237,6 +241,156 @@ class ActivityLogService
     }
 
     /**
+     * @param array<string, mixed> $result
+     */
+    public function logInventoryShopifyMatchResult(array $result, string $status = 'completed'): void
+    {
+        $this->log(
+            'inventory_shopify_match',
+            $status,
+            $this->buildInventoryShopifyMatchMessage($result),
+            $result,
+        );
+    }
+
+    /**
+     * @param array<string, mixed> $details
+     */
+    public function updateInventoryShopifyMatchLog(int $logId, string $status, string $message, array $details = []): void
+    {
+        $this->logs->updateEntry($logId, $status, $message, $details);
+    }
+
+    /**
+     * @param array<string, mixed> $result
+     */
+    public function buildInventoryShopifyMatchMessage(array $result): string
+    {
+        $message = sprintf(
+            'Active Shopify products: %d. Active Shopify SKUs: %d. Inventory rows in Shopify: %d (%d unique SKUs). Inventory rows not in Shopify: %d. Shopify SKUs not in inventory: %d. Match is case-insensitive.',
+            (int) ($result['active_products'] ?? $result['shopify_skus'] ?? 0),
+            (int) ($result['active_skus'] ?? $result['shopify_skus'] ?? 0),
+            (int) ($result['matched'] ?? 0),
+            (int) ($result['matched_unique_skus'] ?? 0),
+            (int) ($result['missing'] ?? 0),
+            (int) ($result['shopify_skus_not_in_inventory'] ?? 0),
+        );
+
+        if (! empty($result['report_file'])) {
+            $message .= ' CSV report ready to download.';
+        }
+
+        return $message;
+    }
+
+    /**
+     * @param array<string, mixed> $result
+     */
+    public function logInventoryShopifyQtySyncResult(array $result, string $status = 'completed'): void
+    {
+        $this->log(
+            'inventory_shopify_qty_sync',
+            $status,
+            $this->buildInventoryShopifyQtySyncMessage($result),
+            $result,
+        );
+    }
+
+    /**
+     * @param array<string, mixed> $details
+     */
+    public function updateInventoryShopifyQtySyncLog(int $logId, string $status, string $message, array $details = []): void
+    {
+        $this->logs->updateEntry($logId, $status, $message, $details);
+    }
+
+    /**
+     * @param array<string, mixed> $result
+     */
+    /**
+     * Log a manual Shopify qty update (from Override chip).
+     * $from / $to are the Shopify available qty before and after the push.
+     *
+     * @param array<string, mixed> $row
+     */
+    public function logInventoryShopifyOverride(
+        array $row,
+        ?int $from,
+        ?int $to,
+        int $updatedRows = 1,
+        ?int $userId = null,
+    ): void {
+        $sku = trim((string) ($row['sku'] ?? ''));
+
+        if ($to === null) {
+            $message = sprintf(
+                'Cleared Shopify override%s.',
+                $sku !== '' ? ' for ' . $sku : '',
+            );
+        } elseif ($from === null) {
+            $message = sprintf(
+                'Updated Shopify qty%s to %d.',
+                $sku !== '' ? ' for ' . $sku : '',
+                $to,
+            );
+        } else {
+            $message = sprintf(
+                'Updated Shopify qty%s from %d to %d.',
+                $sku !== '' ? ' for ' . $sku : '',
+                $from,
+                $to,
+            );
+        }
+
+        if ($updatedRows > 1) {
+            $message .= sprintf(' Applied to %d inventory row(s).', $updatedRows);
+        }
+
+        $this->log(
+            'inventory_shopify_override',
+            'completed',
+            $message,
+            [
+                'inventory_id'         => (int) ($row['id'] ?? 0),
+                'sku'                  => $sku,
+                'sheet_name'           => $row['sheet_name'] ?? null,
+                'rack'                 => $row['rack'] ?? null,
+                'bin'                  => $row['bin'] ?? null,
+                'from'                 => $from,
+                'to'                   => $to,
+                'updated_rows'         => $updatedRows,
+                'shopify_inventory_item_id' => $row['shopify_inventory_item_id'] ?? null,
+            ],
+            $userId,
+            isset($row['id']) ? (int) $row['id'] : null,
+        );
+    }
+
+    public function buildInventoryShopifyQtySyncMessage(array $result): string
+    {
+        $message = sprintf(
+            'Shopify qty sync: %d matched SKU(s). Updated: %d, unchanged: %d, skipped (no LV qty): %d, failed: %d.',
+            (int) ($result['candidates'] ?? $result['unique_skus'] ?? 0),
+            (int) ($result['updated'] ?? 0),
+            (int) ($result['unchanged'] ?? 0),
+            (int) ($result['skipped_null_lv'] ?? 0),
+            (int) ($result['failed'] ?? 0),
+        );
+
+        if (! empty($result['report_file'])) {
+            $message .= ' CSV report ready to download.';
+        }
+
+        $errors = $result['errors'] ?? [];
+
+        if (is_array($errors) && $errors !== []) {
+            $message .= ' Errors: ' . implode(' ', array_slice($errors, 0, 2));
+        }
+
+        return $message;
+    }
+
+    /**
      * @param array<string, mixed> $details
      */
     public function updateInventoryQtySyncLog(int $logId, string $status, string $message, array $details = []): void
@@ -267,6 +421,10 @@ class ActivityLogService
 
         if ($errors !== []) {
             $message .= ' Errors: ' . implode(' ', array_slice($errors, 0, 2));
+        }
+
+        if (! empty($result['report_file'])) {
+            $message .= ' CSV report ready to download.';
         }
 
         return $message;
@@ -345,6 +503,10 @@ class ActivityLogService
 
         if ($errors !== []) {
             $message .= ' Errors: ' . implode(' ', array_slice($errors, 0, 2));
+        }
+
+        if (! empty($result['report_file'])) {
+            $message .= ' CSV report ready to download.';
         }
 
         return $message;
@@ -757,6 +919,407 @@ class ActivityLogService
                 $this->updateInventoryImportLog((int) $row['log_id'], $jobStatus, $message, $details);
             }
         }
+    }
+
+    /**
+     * Build a scannable summary + expandable detail payload for the Logs UI.
+     *
+     * @param array<string, mixed> $entry
+     *
+     * @return array{
+     *     chips: list<array{label: string, value: string, tone: string}>,
+     *     scope: string|null,
+     *     summary_text: string,
+     *     detail_message: string,
+     *     errors: list<string>,
+     *     meta: list<array{label: string, value: string}>,
+     *     has_details: bool
+     * }
+     */
+    public function presentLogEntry(array $entry): array
+    {
+        $action  = (string) ($entry['action'] ?? '');
+        $status  = (string) ($entry['status'] ?? '');
+        $message = trim((string) ($entry['message'] ?? ''));
+        $details = $this->normalizeDetails($entry['details'] ?? null);
+
+        $chips = [];
+        $scope = null;
+        $meta  = [];
+        $errors = $this->extractErrorList($details);
+
+        if ($details !== []) {
+            $sheetName = trim((string) ($details['sheet_name'] ?? ''));
+
+            if ($sheetName !== '') {
+                $scope = $this->formatImportSheetLabel($sheetName);
+            }
+
+            if (isset($details['job_id']) && (int) $details['job_id'] > 0) {
+                $meta[] = ['label' => 'Job ID', 'value' => (string) (int) $details['job_id']];
+            }
+
+            if ($sheetName !== '' && $scope !== null) {
+                $meta[] = ['label' => 'Scope', 'value' => $scope];
+            }
+
+            if (! empty($details['sku'])) {
+                $meta[] = ['label' => 'SKU', 'value' => (string) $details['sku']];
+            }
+
+            foreach (['rack' => 'Rack', 'bin' => 'Bin'] as $key => $label) {
+                if (! empty($details[$key])) {
+                    $meta[] = ['label' => $label, 'value' => (string) $details[$key]];
+                }
+            }
+
+            if (! empty($details['report_filename'])) {
+                $meta[] = ['label' => 'CSV', 'value' => (string) $details['report_filename']];
+            }
+        }
+
+        if (in_array($status, ['completed', 'failed', 'cancelled'], true) && $details !== []) {
+            $chips = match ($action) {
+                'inventory_shopify_match' => $this->shopifyMatchChips($details),
+                'inventory_shopify_qty_sync' => $this->shopifyQtySyncChips($details),
+                'inventory_shopify_override' => $this->shopifyOverrideChips($details),
+                'inventory_qty_sync' => $this->qtySyncChips($details),
+                'inventory_shipstation_check' => $this->shipStationChips($details),
+                'inventory_import' => $this->importChips($details),
+                'inventory_reconcile' => $this->reconcileChips($details),
+                'edit_qty' => $this->editChips($details),
+                'inventory_delete' => $this->deleteChips($details),
+                default => [],
+            };
+        }
+
+        $summaryText = $message;
+
+        if ($chips !== [] && $scope !== null) {
+            $summaryText = $scope;
+        } elseif ($chips !== []) {
+            $summaryText = '';
+        } elseif (mb_strlen($summaryText) > 160) {
+            $summaryText = mb_substr($summaryText, 0, 160) . '…';
+        }
+
+        $hasDetails = $message !== ''
+            || $errors !== []
+            || $meta !== []
+            || (isset($details['changes']) && is_array($details['changes']) && $details['changes'] !== []);
+
+        if (isset($details['changes']) && is_array($details['changes']) && $details['changes'] !== []) {
+            foreach ($details['changes'] as $change) {
+                if (! is_array($change)) {
+                    continue;
+                }
+
+                $label = (string) ($change['label'] ?? 'Field');
+                $from  = $this->stringifyDetailValue($change['from'] ?? null);
+                $to    = $this->stringifyDetailValue($change['to'] ?? null);
+                $meta[] = ['label' => $label, 'value' => $from . ' → ' . $to];
+            }
+        }
+
+        return [
+            'chips'          => $chips,
+            'scope'          => $scope,
+            'summary_text'   => $summaryText,
+            'detail_message' => $message,
+            'errors'         => $errors,
+            'meta'           => $meta,
+            'has_details'    => $hasDetails,
+        ];
+    }
+
+    /**
+     * @param array<string, mixed> $details
+     *
+     * @return list<array{label: string, value: string, tone: string}>
+     */
+    private function shopifyMatchChips(array $details): array
+    {
+        return array_values(array_filter([
+            $this->chip('In Shopify', $details['matched'] ?? null, 'success'),
+            $this->chip('Unique SKUs', $details['matched_unique_skus'] ?? null, 'info'),
+            $this->chip('Not in Shopify', $details['missing'] ?? null, 'danger'),
+            $this->chip('Shopify-only', $details['shopify_skus_not_in_inventory'] ?? null, 'warning'),
+            $this->chip('Active products', $details['active_products'] ?? $details['shopify_skus'] ?? null, 'secondary'),
+        ]));
+    }
+
+    /**
+     * @param array<string, mixed> $details
+     *
+     * @return list<array{label: string, value: string, tone: string}>
+     */
+    private function shopifyOverrideChips(array $details): array
+    {
+        $from = array_key_exists('from', $details) && $details['from'] !== null
+            ? (string) $details['from']
+            : '—';
+        $to = array_key_exists('to', $details) && $details['to'] !== null
+            ? (string) $details['to']
+            : '—';
+
+        return array_values(array_filter([
+            $this->chip('Was', $from, 'secondary'),
+            $this->chip('Now', $to, $details['to'] === null ? 'warning' : 'info'),
+            $this->chip('Rows', $details['updated_rows'] ?? null, 'secondary'),
+        ]));
+    }
+
+    private function shopifyQtySyncChips(array $details): array
+    {
+        $chips = array_values(array_filter([
+            $this->chip('SKUs', $details['candidates'] ?? $details['unique_skus'] ?? null, 'secondary'),
+            $this->chip('Updated', $details['updated'] ?? null, 'success'),
+            $this->chip('Unchanged', $details['unchanged'] ?? null, 'info'),
+            $this->chip('No LV qty', $details['skipped_null_lv'] ?? null, 'warning'),
+            $this->chip('Failed', $details['failed'] ?? null, 'danger'),
+        ]));
+
+        $errorCount = count($this->extractErrorList($details));
+
+        if ($errorCount > 0 && (int) ($details['failed'] ?? 0) === 0) {
+            $chips[] = $this->chip('Errors', $errorCount, 'danger');
+        }
+
+        return $chips;
+    }
+
+    /**
+     * @param array<string, mixed> $details
+     *
+     * @return list<array{label: string, value: string, tone: string}>
+     */
+    private function qtySyncChips(array $details): array
+    {
+        $chips = array_values(array_filter([
+            $this->chip('Checked', $details['processed'] ?? null, 'secondary'),
+            $this->chip('Updated', $details['updated'] ?? null, 'success'),
+            $this->chip('Unchanged', $details['unchanged'] ?? null, 'info'),
+            $this->chip('Not in Net32', $details['missing'] ?? null, 'warning'),
+        ]));
+
+        $errorCount = count($this->extractErrorList($details));
+
+        if ($errorCount > 0) {
+            $chips[] = $this->chip('Errors', $errorCount, 'danger');
+        }
+
+        return $chips;
+    }
+
+    /**
+     * @param array<string, mixed> $details
+     *
+     * @return list<array{label: string, value: string, tone: string}>
+     */
+    private function shipStationChips(array $details): array
+    {
+        $chips = array_values(array_filter([
+            $this->chip('Checked', $details['processed'] ?? null, 'secondary'),
+            $this->chip('Moved', $details['synced'] ?? null, 'success'),
+            $this->chip('Matched', $details['matched'] ?? null, 'info'),
+            $this->chip('Mismatch', $details['mismatched'] ?? null, 'warning'),
+            $this->chip('Missing', $details['missing'] ?? null, 'danger'),
+            $this->chip('Empty loc', $details['empty_location'] ?? null, 'secondary'),
+        ]));
+
+        $errorCount = count($this->extractErrorList($details));
+
+        if ($errorCount > 0) {
+            $chips[] = $this->chip('Errors', $errorCount, 'danger');
+        }
+
+        return $chips;
+    }
+
+    /**
+     * @param array<string, mixed> $details
+     *
+     * @return list<array{label: string, value: string, tone: string}>
+     */
+    private function importChips(array $details): array
+    {
+        $chips = array_values(array_filter([
+            $this->chip('Imported', $details['imported'] ?? null, 'success'),
+            $this->chip('Scanned', $details['scanned'] ?? null, 'secondary'),
+            $this->chip('Already in DB', $details['skipped'] ?? null, 'info'),
+            $this->chip('Not in Net32', $details['ignored'] ?? null, 'warning'),
+            $this->chip('Sheets', $details['sheets'] ?? null, 'secondary'),
+        ]));
+
+        $errorCount = count($this->extractErrorList($details));
+
+        if ($errorCount > 0) {
+            $chips[] = $this->chip('Warnings', $errorCount, 'danger');
+        }
+
+        return $chips;
+    }
+
+    /**
+     * @param array<string, mixed> $details
+     *
+     * @return list<array{label: string, value: string, tone: string}>
+     */
+    private function reconcileChips(array $details): array
+    {
+        $chips = array_values(array_filter([
+            $this->chip('Scanned', $details['scanned'] ?? null, 'secondary'),
+            $this->chip('Added', $details['added'] ?? null, 'success'),
+            $this->chip('Updated', $details['updated'] ?? null, 'info'),
+            $this->chip('Removed', $details['removed'] ?? null, 'danger'),
+            $this->chip('Unchanged', $details['unchanged'] ?? null, 'secondary'),
+            $this->chip('Skipped', $details['ignored'] ?? null, 'warning'),
+        ]));
+
+        $errorCount = count($this->extractErrorList($details));
+
+        if ($errorCount > 0) {
+            $chips[] = $this->chip('Warnings', $errorCount, 'danger');
+        }
+
+        return $chips;
+    }
+
+    /**
+     * @param array<string, mixed> $details
+     *
+     * @return list<array{label: string, value: string, tone: string}>
+     */
+    private function editChips(array $details): array
+    {
+        $chips = [];
+
+        if (! empty($details['sku'])) {
+            $chips[] = $this->chip('SKU', (string) $details['sku'], 'primary');
+        }
+
+        $changeCount = isset($details['changes']) && is_array($details['changes'])
+            ? count($details['changes'])
+            : 0;
+
+        if ($changeCount > 0) {
+            $chips[] = $this->chip('Fields', $changeCount, 'info');
+        }
+
+        return $chips;
+    }
+
+    /**
+     * @param array<string, mixed> $details
+     *
+     * @return list<array{label: string, value: string, tone: string}>
+     */
+    private function deleteChips(array $details): array
+    {
+        $chips = [];
+
+        if (! empty($details['sku'])) {
+            $chips[] = $this->chip('SKU', (string) $details['sku'], 'danger');
+        }
+
+        $location = trim(implode(' / ', array_filter([
+            (string) ($details['sheet_name'] ?? ''),
+            (string) ($details['rack'] ?? ''),
+            (string) ($details['bin'] ?? ''),
+        ], static fn (string $part): bool => $part !== '')));
+
+        if ($location !== '') {
+            $chips[] = $this->chip('Location', $location, 'secondary');
+        }
+
+        return $chips;
+    }
+
+    /**
+     * @return array{label: string, value: string, tone: string}|null
+     */
+    private function chip(string $label, mixed $value, string $tone): ?array
+    {
+        if ($value === null || $value === '') {
+            return null;
+        }
+
+        if (is_bool($value)) {
+            $display = $value ? 'yes' : 'no';
+        } elseif (is_int($value) || (is_string($value) && ctype_digit($value))) {
+            $display = number_format((int) $value);
+        } else {
+            $display = (string) $value;
+        }
+
+        return [
+            'label' => $label,
+            'value' => $display,
+            'tone'  => $tone,
+        ];
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function normalizeDetails(mixed $details): array
+    {
+        if (is_object($details)) {
+            $details = json_decode(json_encode($details), true);
+        }
+
+        return is_array($details) ? $details : [];
+    }
+
+    /**
+     * @param array<string, mixed> $details
+     *
+     * @return list<string>
+     */
+    private function extractErrorList(array $details): array
+    {
+        $out = [];
+
+        if (isset($details['error']) && is_scalar($details['error'])) {
+            $single = trim((string) $details['error']);
+
+            if ($single !== '') {
+                $out[] = $single;
+            }
+        }
+
+        $errors = $details['errors'] ?? [];
+
+        if (! is_array($errors)) {
+            return $out;
+        }
+
+        foreach ($errors as $error) {
+            if (is_string($error) && trim($error) !== '') {
+                $out[] = trim($error);
+            } elseif (is_scalar($error)) {
+                $out[] = (string) $error;
+            }
+        }
+
+        return array_values(array_unique($out));
+    }
+
+    private function stringifyDetailValue(mixed $value): string
+    {
+        if ($value === null || $value === '') {
+            return '—';
+        }
+
+        if (is_bool($value)) {
+            return $value ? 'yes' : 'no';
+        }
+
+        if (is_scalar($value)) {
+            return (string) $value;
+        }
+
+        return json_encode($value) ?: '—';
     }
 
     /**

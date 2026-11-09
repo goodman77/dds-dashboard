@@ -12,6 +12,9 @@ $locationMatches = array_key_exists('shipstation_location_matches', $location) &
     ? (bool) (int) $location['shipstation_location_matches']
     : service('shipStationLocationCheck')->resolveLocationMatchForRow($location);
 $inConfiguredWarehouse = service('shipStationLocationCheck')->resolveInConfiguredWarehouseForRow($location);
+$shopifyExists = array_key_exists('shopify_exists', $location) && $location['shopify_exists'] !== null
+    ? (bool) $location['shopify_exists']
+    : null;
 ?>
 <td class="<?= $isAlternate ? 'border-start-0' : '' ?>">
     <?php if ($isAlternate) : ?>
@@ -63,6 +66,13 @@ $description = trim((string) ($location['description'] ?? ''));
         'dataAttributes'        => ['data-shipstation-badge' => 'sku'],
     ]) ?>
 </td>
+<td>
+    <?= view('bin_locations/_shopify_badge', [
+        'exists'         => $shopifyExists,
+        'location'       => $location,
+        'dataAttributes' => ['data-shopify-badge' => 'sku'],
+    ]) ?>
+</td>
 <td class="text-end inventory-actions">
     <div class="d-flex flex-column align-items-end gap-1">
         <div class="btn-group btn-group-sm" role="group" aria-label="Row actions">
@@ -88,6 +98,15 @@ $description = trim((string) ($location['description'] ?? ''));
                 aria-label="Check quantity in LV, Brook, and Coral"
             >
                 <i class="bi bi-arrow-repeat"></i>
+            </button>
+            <button
+                type="button"
+                class="btn btn-outline-success check-shopify-sku"
+                data-check-shopify-url="<?= esc(site_url('inventory/' . $location['id'] . '/check-shopify')) ?>"
+                title="Check if SKU is in Shopify and refresh Shopify qty"
+                aria-label="Check Shopify for <?= esc($location['sku']) ?>"
+            >
+                <i class="bi bi-bag-check"></i>
             </button>
             <button
                 type="button"

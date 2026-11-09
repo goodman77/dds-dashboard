@@ -12,12 +12,12 @@ class InventoryEnqueueReconcile extends BaseCommand
 {
     protected $group       = 'Inventory';
     protected $name        = 'inventory:enqueue-reconcile';
-    protected $description = 'Queue a Google Sheets reconcile, then Net32 quantity sync (for cron).';
+    protected $description = 'Queue a Google Sheets reconcile, then Net32 qty sync, then Shopify qty push (for cron).';
     protected $usage       = 'inventory:enqueue-reconcile (--sheet "M6" | --all) [options]';
     protected $options     = [
         '--sheet'      => 'Worksheet tab name to reconcile.',
-        '--all'        => 'Reconcile every sheet tab, then sync Net32 quantities.',
-        '--skip-net32' => 'Only reconcile Google Sheets; do not sync Net32 quantities.',
+        '--all'        => 'Reconcile every sheet tab, then sync Net32 + Shopify quantities.',
+        '--skip-net32' => 'Only reconcile Google Sheets; do not sync Net32/Shopify quantities.',
         '--quiet'      => 'Only print output when a job is queued or skipped.',
     ];
 
@@ -42,12 +42,14 @@ class InventoryEnqueueReconcile extends BaseCommand
         }
 
         try {
+            // Sheets reconcile → Net32 qty → Shopify LV qty push (same pipeline as dashboard).
             $result = service('inventoryImportJob')->dispatch(
                 $allSheets ? null : trim((string) $sheet),
                 null,
                 InventoryImportJobService::MODE_RECONCILE,
                 $withNet32,
-                false,
+                false,      // ShipStation stays manual (pin / Location Sync)
+                $withNet32, // Shopify qty push after Net32 when Net32 is enabled
             );
         } catch (\Throwable $exception) {
             CLI::error($exception->getMessage());
@@ -66,7 +68,7 @@ class InventoryEnqueueReconcile extends BaseCommand
         if ($verbose && ($result['job_id'] ?? null) !== null) {
             CLI::write(
                 sprintf(
-                    'Job #%d | Scope: %s | Net32: %s',
+                    'Job #%d | Scope: %s | Net32+Shopify qty: %s',
                     (int) $result['job_id'],
                     $allSheets ? 'All sheets' : trim((string) $sheet),
                     $withNet32 ? 'yes' : 'no',

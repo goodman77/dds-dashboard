@@ -6,7 +6,7 @@
     <div class="container-fluid">
         <div class="row mb-2 align-items-center">
             <div class="col-sm-6">
-                <h1 class="m-0">Dashboard</h1>
+                <h1 class="m-0"><strong>Dashboard</strong></h1>
             </div>
             <div class="col-sm-6 text-sm-end mt-2 mt-sm-0">
                 <a href="<?= site_url('inventory') ?>" class="btn btn-primary btn-sm">
@@ -27,49 +27,95 @@
             <div class="alert alert-danger"><?= esc(session('error')) ?></div>
         <?php endif ?>
 
-        <div class="row">
+        <style>
+            .dashboard-section-title {
+                font-size: 1rem !important;
+                font-weight: bold !important;
+                font-family: Arial, Helvetica, sans-serif !important;
+                color: #000 !important;
+                margin: 0 0 0.75rem;
+            }
+            .dashboard-overview-card {
+                display: block;
+                text-decoration: none;
+                color: inherit;
+                border: 1px solid rgba(0, 0, 0, 0.08);
+                border-radius: 0.5rem;
+                background: var(--bs-body-bg, #fff);
+                padding: 0.85rem 1rem;
+                height: 100%;
+            }
+            .dashboard-overview-card:hover {
+                border-color: rgba(13, 110, 253, 0.35);
+                box-shadow: 0 0.25rem 0.75rem rgba(0, 0, 0, 0.06);
+            }
+            .dashboard-overview-card .overview-label {
+                font-size: 0.95rem !important;
+                font-weight: bold !important;
+                font-family: Arial, Helvetica, sans-serif !important;
+                color: #000 !important;
+                margin-bottom: 0.15rem;
+            }
+            .dashboard-overview-card .overview-value {
+                font-size: 1.5rem;
+                font-weight: 700;
+                line-height: 1.2;
+            }
+            .dashboard-overview-card .overview-meta {
+                font-size: 0.85rem;
+                color: var(--bs-secondary-color, #6c757d);
+            }
+            .dashboard-logs .card-header {
+                display: flex;
+                align-items: center;
+                width: 100%;
+            }
+            .dashboard-logs .card-header .dashboard-logs-title {
+                font-size: 1rem !important;
+                font-weight: bold !important;
+                font-family: Arial, Helvetica, sans-serif !important;
+                color: #000 !important;
+            }
+            .dashboard-logs .card-header .btn {
+                margin-left: auto;
+            }
+            .dashboard-logs thead th {
+                font-size: 0.95rem !important;
+                font-weight: bold !important;
+                font-family: Arial, Helvetica, sans-serif !important;
+                color: #000 !important;
+                background-color: var(--bs-tertiary-bg, #f8f9fa);
+                white-space: nowrap;
+            }
+            .dashboard-logs tr.log-failed {
+                background-color: rgba(220, 53, 69, 0.06);
+            }
+        </style>
+
+        <div class="mb-2">
+            <h2 class="dashboard-section-title">Overview</h2>
+        </div>
+        <div class="row mb-3 g-3">
             <div class="col-md-6">
-                <a href="<?= site_url('inventory') ?>" class="small-box text-bg-primary text-decoration-none">
-                    <div class="inner">
-                        <h3><?= esc(number_format($totalRows)) ?></h3>
-                        <p>Inventory Rows</p>
-                    </div>
-                    <i class="small-box-icon bi bi-boxes"></i>
-                    <span class="small-box-footer link-light">
-                        View inventory <i class="bi bi-arrow-right-circle"></i>
-                    </span>
+                <a href="<?= site_url('inventory') ?>" class="dashboard-overview-card">
+                    <div class="overview-label"><i class="bi bi-boxes me-1"></i> Inventory rows</div>
+                    <div class="overview-value text-primary"><?= esc(number_format($totalRows)) ?></div>
                 </a>
             </div>
-
             <div class="col-md-6">
-                <a href="<?= site_url('inventory') ?>" class="small-box text-bg-success text-decoration-none">
-                    <div class="inner">
-                        <h3><?= esc($sheetCount) ?></h3>
-                        <p>Sheet Tabs</p>
-                    </div>
-                    <i class="small-box-icon bi bi-file-earmark-spreadsheet"></i>
-                    <span class="small-box-footer link-light">
-                        View inventory <i class="bi bi-arrow-right-circle"></i>
-                    </span>
+                <a href="<?= site_url('inventory?shopify=ok') ?>" class="dashboard-overview-card">
+                    <div class="overview-label"><i class="bi bi-bag-check me-1"></i> In Shopify</div>
+                    <div class="overview-value text-info"><?= esc(number_format($shopifyInStats['unique_skus'] ?? 0)) ?></div>
+                    <div class="overview-meta"><?= esc(number_format($shopifyInStats['rows'] ?? 0)) ?> inventory rows</div>
                 </a>
             </div>
         </div>
 
+        <div class="mb-2">
+            <h2 class="dashboard-section-title">Needs attention</h2>
+        </div>
         <div class="row">
-            <div class="col-lg-4 col-md-4">
-                <a href="<?= site_url('inventory?qty=zero') ?>" class="small-box text-bg-warning text-decoration-none">
-                    <div class="inner">
-                        <h3><?= esc(number_format($zeroQuantityCount)) ?></h3>
-                        <p>Net32 Quantity 0</p>
-                    </div>
-                    <i class="small-box-icon bi bi-inbox"></i>
-                    <span class="small-box-footer link-dark">
-                        View rows <i class="bi bi-arrow-right-circle"></i>
-                    </span>
-                </a>
-            </div>
-
-            <div class="col-lg-4 col-md-4">
+            <div class="col-lg-3 col-md-6">
                 <a href="<?= site_url('inventory?net32=missing') ?>" class="small-box text-bg-danger text-decoration-none">
                     <div class="inner">
                         <h3><?= esc(number_format($net32Stats['missing'])) ?></h3>
@@ -82,7 +128,7 @@
                 </a>
             </div>
 
-            <div class="col-lg-4 col-md-4">
+            <div class="col-lg-3 col-md-6">
                 <a href="<?= site_url('inventory?qty=low') ?>" class="small-box text-bg-secondary text-decoration-none">
                     <div class="inner">
                         <h3><?= esc(number_format($lowStockCount)) ?></h3>
@@ -94,47 +140,51 @@
                     </span>
                 </a>
             </div>
-        </div>
 
-        <div class="row">
-            <div class="col-lg-4 col-md-4">
-                <div class="info-box">
-                    <span class="info-box-icon text-bg-success"><i class="bi bi-clock-history"></i></span>
-                    <div class="info-box-content">
-                        <span class="info-box-text">Last Google Sheets Sync</span>
-                        <span class="info-box-number" style="font-size: 1rem;">
-                            <?= $lastSyncedAt ? esc(format_log_datetime($lastSyncedAt)) : 'Never' ?>
-                        </span>
+            <div class="col-lg-3 col-md-6">
+                <a href="<?= site_url('inventory?qty=zero') ?>" class="small-box text-bg-warning text-decoration-none">
+                    <div class="inner">
+                        <h3><?= esc(number_format($zeroQuantityCount)) ?></h3>
+                        <p>Net32 Quantity 0</p>
                     </div>
-                </div>
+                    <i class="small-box-icon bi bi-inbox"></i>
+                    <span class="small-box-footer link-dark">
+                        View rows <i class="bi bi-arrow-right-circle"></i>
+                    </span>
+                </a>
             </div>
-            <div class="col-lg-4 col-md-4">
-                <div class="info-box">
-                    <span class="info-box-icon text-bg-warning"><i class="bi bi-cloud-check"></i></span>
-                    <div class="info-box-content">
-                        <span class="info-box-text">Last Net32 Qty Sync</span>
-                        <span class="info-box-number" style="font-size: 1rem;">
-                            <?= $lastNet32Check ? esc(format_log_datetime($lastNet32Check)) : 'Never' ?>
-                        </span>
+
+            <div class="col-lg-3 col-md-6">
+                <a href="<?= site_url('inventory?shopify=missing') ?>" class="small-box text-bg-info text-decoration-none">
+                    <div class="inner">
+                        <h3><?= esc(number_format($shopifyInStats['not_in_shopify'] ?? 0)) ?></h3>
+                        <p>Not in Shopify</p>
                     </div>
-                </div>
-            </div>
-            <div class="col-lg-4 col-md-4">
-                <div class="info-box">
-                    <span class="info-box-icon text-bg-info"><i class="bi bi-geo-alt"></i></span>
-                    <div class="info-box-content">
-                        <span class="info-box-text">Last ShipStation Location Sync</span>
-                        <span class="info-box-number" style="font-size: 1rem;">
-                            <?= $lastShipStationCheck ? esc(format_log_datetime($lastShipStationCheck)) : 'Never' ?>
-                        </span>
-                    </div>
-                </div>
+                    <i class="small-box-icon bi bi-bag-x"></i>
+                    <span class="small-box-footer link-dark">
+                        View unmatched <i class="bi bi-arrow-right-circle"></i>
+                    </span>
+                </a>
             </div>
         </div>
 
-        <div class="card">
-            <div class="card-header d-flex justify-content-between align-items-center">
-                <h3 class="card-title mb-0">Recent Logs</h3>
+        <div class="mb-2">
+            <h2 class="dashboard-section-title">Last syncs</h2>
+        </div>
+        <?= view('partials/sync_status', [
+            'totalRows'              => null,
+            'lastSheetsSyncAt'       => $lastSyncedAt ?? null,
+            'lastNet32QtySyncAt'     => $lastNet32Check ?? null,
+            'lastShipStationCheckAt' => $lastShipStationCheck ?? null,
+            'lastShopifyCheckAt'     => $lastShopifyCheck ?? null,
+            'lastShopifyQtySyncAt'   => $lastShopifyQtySync ?? null,
+            'showInventoryCount'     => false,
+            'showSheetsSync'         => true,
+        ]) ?>
+
+        <div class="card dashboard-logs">
+            <div class="card-header">
+                <span class="dashboard-logs-title">Activity · Recent Logs</span>
                 <a href="<?= site_url('logs') ?>" class="btn btn-sm btn-outline-secondary">View all</a>
             </div>
             <div class="card-body p-0">
@@ -142,9 +192,9 @@
                     <table class="table table-striped table-hover mb-0">
                         <thead>
                             <tr>
-                                <th style="width: 190px;">Date (Pacific)</th>
-                                <th style="width: 140px;">Action</th>
-                                <th style="width: 110px;">Status</th>
+                                <th>Date (Pacific)</th>
+                                <th>Action</th>
+                                <th>Status</th>
                                 <th>Message</th>
                             </tr>
                         </thead>
@@ -169,12 +219,16 @@
                                     $displayDate = format_log_datetime(
                                         isset($entry['created_at']) ? (string) $entry['created_at'] : null,
                                     );
+                                    $message = (string) ($entry['message'] ?? '');
+                                    $messageShort = mb_strlen($message) > 140
+                                        ? (mb_substr($message, 0, 140) . '…')
+                                        : $message;
                                     ?>
-                                    <tr>
+                                    <tr class="<?= $status === 'failed' ? 'log-failed' : '' ?>">
                                         <td class="small text-nowrap"><?= esc($displayDate) ?></td>
-                                        <td><?= esc($actionLabels[$entry['action']] ?? ucwords(str_replace('_', ' ', $entry['action']))) ?></td>
+                                        <td><strong><?= esc($actionLabels[$entry['action']] ?? ucwords(str_replace('_', ' ', $entry['action']))) ?></strong></td>
                                         <td><span class="badge text-bg-<?= esc($statusClass) ?>"><?= esc(ucfirst($status)) ?></span></td>
-                                        <td><?= esc($entry['message']) ?></td>
+                                        <td title="<?= esc($message) ?>"><?= esc($messageShort) ?></td>
                                     </tr>
                                 <?php endforeach ?>
                             <?php endif ?>

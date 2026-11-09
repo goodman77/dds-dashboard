@@ -40,6 +40,7 @@ class InventoryShipStationCheckService
         bool $verbose = true,
         ?int $jobId = null,
         ?int $pipelineImportJobId = null,
+        bool $withReport = false,
     ): array {
         return $this->runSheetScope(
             $this->inventory->findBySheetName(trim($sheetName)),
@@ -48,6 +49,7 @@ class InventoryShipStationCheckService
             $verbose,
             $jobId,
             $pipelineImportJobId,
+            $withReport,
         );
     }
 
@@ -71,6 +73,7 @@ class InventoryShipStationCheckService
         bool $verbose = true,
         ?int $jobId = null,
         ?int $pipelineImportJobId = null,
+        bool $withReport = false,
     ): array {
         return $this->runSheetScope(
             $this->inventory->findAllForQuantitySync(),
@@ -79,6 +82,7 @@ class InventoryShipStationCheckService
             $verbose,
             $jobId,
             $pipelineImportJobId,
+            $withReport,
         );
     }
 
@@ -104,6 +108,7 @@ class InventoryShipStationCheckService
         bool $verbose = true,
         ?int $jobId = null,
         ?int $pipelineImportJobId = null,
+        bool $withReport = false,
     ): array {
         $this->showProgress = $verbose && is_cli();
         $scopeLabel         = $this->formatScopeLabel($scope);
@@ -189,6 +194,7 @@ class InventoryShipStationCheckService
                     CLI::write($message, $color);
                 }
                 : null,
+            $withReport,
         );
     }
 

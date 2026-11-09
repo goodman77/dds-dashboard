@@ -38,6 +38,13 @@ class InventoryModel extends Model
         'shipstation_exists',
         'shipstation_checked_at',
         'shipstation_location_matches',
+        'shopify_exists',
+        'shopify_inventory_item_id',
+        'shopify_qty',
+        'shopify_qty_override',
+        'shopify_checked_at',
+        'shopify_last_pushed_qty',
+        'shopify_qty_synced_at',
         'synced_at',
     ];
     protected bool $allowEmptyInserts = false;
@@ -92,15 +99,35 @@ class InventoryModel extends Model
         ?string $net32Filter = null,
         ?string $quantityFilter = null,
         ?string $shipStationFilter = null,
+        ?string $shopifyFilter = null,
+        ?string $duplicatesFilter = null,
     ): array {
         if ($term !== null && $term !== '') {
-            return $this->paginateGroupedSearch($term, $sheetName, $perPage, $group, $net32Filter, $quantityFilter, $shipStationFilter);
+            return $this->paginateGroupedSearch(
+                $term,
+                $sheetName,
+                $perPage,
+                $group,
+                $net32Filter,
+                $quantityFilter,
+                $shipStationFilter,
+                $shopifyFilter,
+                $duplicatesFilter,
+            );
         }
 
         $this->builder = null;
-        $this->applyFilters($term, $sheetName, $net32Filter, $quantityFilter, $shipStationFilter);
+        $this->applyFilters(
+            $term,
+            $sheetName,
+            $net32Filter,
+            $quantityFilter,
+            $shipStationFilter,
+            $shopifyFilter,
+            $duplicatesFilter,
+        );
 
-        return $this->applyListOrdering()
+        return $this->applyListOrdering($duplicatesFilter)
             ->paginate($perPage, $group);
     }
 
@@ -117,10 +144,30 @@ class InventoryModel extends Model
         ?string $net32Filter,
         ?string $quantityFilter = null,
         ?string $shipStationFilter = null,
+        ?string $shopifyFilter = null,
+        ?string $duplicatesFilter = null,
     ): array {
         $page   = max(1, (int) (service('pager')->getCurrentPage($group) ?: 1));
-        $total  = $this->countMatchingGroups($term, $sheetName, $net32Filter, $quantityFilter, $shipStationFilter);
-        $groups = $this->getMatchingGroupKeysForPage($term, $sheetName, $net32Filter, $perPage, $page, $quantityFilter, $shipStationFilter);
+        $total  = $this->countMatchingGroups(
+            $term,
+            $sheetName,
+            $net32Filter,
+            $quantityFilter,
+            $shipStationFilter,
+            $shopifyFilter,
+            $duplicatesFilter,
+        );
+        $groups = $this->getMatchingGroupKeysForPage(
+            $term,
+            $sheetName,
+            $net32Filter,
+            $perPage,
+            $page,
+            $quantityFilter,
+            $shipStationFilter,
+            $shopifyFilter,
+            $duplicatesFilter,
+        );
 
         $this->builder = null;
 
@@ -148,7 +195,7 @@ class InventoryModel extends Model
 
         $this->groupEnd();
 
-        $results = $this->applyListOrdering()->findAll();
+        $results = $this->applyListOrdering($duplicatesFilter)->findAll();
 
         $this->pager = service('pager');
         $this->pager->store($group, $page, $perPage, $total);
@@ -162,8 +209,18 @@ class InventoryModel extends Model
         ?string $net32Filter,
         ?string $quantityFilter = null,
         ?string $shipStationFilter = null,
+        ?string $shopifyFilter = null,
+        ?string $duplicatesFilter = null,
     ): int {
-        $builder = $this->buildFilteredQuery($term, $sheetName, $net32Filter, $quantityFilter, $shipStationFilter);
+        $builder = $this->buildFilteredQuery(
+            $term,
+            $sheetName,
+            $net32Filter,
+            $quantityFilter,
+            $shipStationFilter,
+            $shopifyFilter,
+            $duplicatesFilter,
+        );
 
         return $builder
             ->select('sheet_name, rack, bin')
@@ -182,12 +239,23 @@ class InventoryModel extends Model
         int $page,
         ?string $quantityFilter = null,
         ?string $shipStationFilter = null,
+        ?string $shopifyFilter = null,
+        ?string $duplicatesFilter = null,
     ): array {
         $offset = ($page - 1) * $perPage;
 
-        $rows = $this->buildFilteredQuery($term, $sheetName, $net32Filter, $quantityFilter, $shipStationFilter)
+        $rows = $this->buildFilteredQuery(
+            $term,
+            $sheetName,
+            $net32Filter,
+            $quantityFilter,
+            $shipStationFilter,
+            $shopifyFilter,
+            $duplicatesFilter,
+        )
             ->select('sheet_name, rack, bin')
             ->groupBy(['sheet_name', 'rack', 'bin'])
+            ->orderBy("CASE WHEN UPPER(TRIM(rack)) = 'NL' THEN 0 ELSE 1 END", 'ASC', false)
             ->orderBy('sheet_name', 'ASC')
             ->orderBy('rack', 'ASC')
             ->orderBy('bin', 'ASC')
@@ -211,6 +279,8 @@ class InventoryModel extends Model
         ?string $net32Filter,
         ?string $quantityFilter = null,
         ?string $shipStationFilter = null,
+        ?string $shopifyFilter = null,
+        ?string $duplicatesFilter = null,
     ) {
         $builder = $this->db->table($this->table);
 
@@ -241,11 +311,24 @@ class InventoryModel extends Model
             $this->applyShipStationStatusFilter($builder, $shipStationFilter);
         }
 
+        if ($shopifyFilter === 'missing') {
+            $builder->where('shopify_exists', 0);
+        } elseif ($shopifyFilter === 'ok') {
+            $builder->groupStart()
+                ->where('shopify_exists', 1)
+                ->where('shopify_checked_at IS NOT NULL', null, false)
+                ->groupEnd();
+        } elseif ($shopifyFilter === 'unchecked') {
+            $builder->where('shopify_exists', null);
+        }
+
         if ($quantityFilter === 'zero') {
             $builder->where('quantity', 0);
         } elseif ($quantityFilter === 'low') {
             $this->applyLowStockFilterToBuilder($builder, service('appSettings')->lowStockThreshold());
         }
+
+        $this->applyDuplicatesFilterToBuilder($builder, $duplicatesFilter);
 
         if ($term !== null && $term !== '') {
             $builder->groupStart()
@@ -293,8 +376,17 @@ class InventoryModel extends Model
         return $ordered;
     }
 
-    private function applyListOrdering(): self
+    private function applyListOrdering(?string $duplicatesFilter = null): self
     {
+        // Multi-location view: group the same SKU's bins together.
+        if ($duplicatesFilter === 'multi') {
+            return $this->orderBy('LOWER(sku)', 'ASC', false)
+                ->orderBy('sheet_name', 'ASC')
+                ->orderBy('rack', 'ASC')
+                ->orderBy('bin', 'ASC')
+                ->orderBy('is_main_sku', 'DESC');
+        }
+
         return $this->orderBy('sheet_name', 'ASC')
             ->orderBy('rack', 'ASC')
             ->orderBy('bin', 'ASC')
@@ -386,6 +478,26 @@ class InventoryModel extends Model
         return isset($row['last_checked']) ? (string) $row['last_checked'] : null;
     }
 
+    public function getLastShopifyCheckedAt(): ?string
+    {
+        $row = $this->db->table($this->table)
+            ->selectMax('shopify_checked_at', 'last_checked')
+            ->get()
+            ->getRowArray();
+
+        return isset($row['last_checked']) ? (string) $row['last_checked'] : null;
+    }
+
+    public function getLastShopifyQtySyncedAt(): ?string
+    {
+        $row = $this->db->table($this->table)
+            ->selectMax('shopify_qty_synced_at', 'last_synced')
+            ->get()
+            ->getRowArray();
+
+        return isset($row['last_synced']) ? (string) $row['last_synced'] : null;
+    }
+
     /**
      * @return array{checked: int, missing: int, unchecked: int}
      */
@@ -429,6 +541,39 @@ class InventoryModel extends Model
         $this->builder = null;
 
         return $count;
+    }
+
+    /**
+     * Shopify match stats (same rules as inventory shopify filters).
+     *
+     * @return array{rows: int, unique_skus: int, not_in_shopify: int}
+     */
+    public function getShopifyInStats(): array
+    {
+        $this->builder = null;
+
+        $rows = $this->groupStart()
+            ->where('shopify_exists', 1)
+            ->where('shopify_checked_at IS NOT NULL', null, false)
+            ->groupEnd()
+            ->countAllResults();
+        $this->builder = null;
+
+        $notInShopify = $this->where('shopify_exists', 0)->countAllResults();
+        $this->builder = null;
+
+        $uniqueRow = $this->db->table($this->table)
+            ->select('COUNT(DISTINCT LOWER(sku)) AS unique_skus', false)
+            ->where('shopify_exists', 1)
+            ->where('shopify_checked_at IS NOT NULL', null, false)
+            ->get()
+            ->getRowArray();
+
+        return [
+            'rows'           => $rows,
+            'unique_skus'    => (int) ($uniqueRow['unique_skus'] ?? 0),
+            'not_in_shopify' => $notInShopify,
+        ];
     }
 
     /**
@@ -866,18 +1011,119 @@ class InventoryModel extends Model
             }
         }
 
+        $shopifyMessage = $this->applyShopifyQtyFromInput($existing, $input, $id);
+
+        if ($shopifyMessage !== null && str_starts_with($shopifyMessage, 'ERROR:')) {
+            return ['ok' => false, 'message' => substr($shopifyMessage, 6)];
+        }
+
+        if ($shopifyMessage !== null) {
+            $warnings[] = $shopifyMessage;
+        }
+
+        $baseMessage = $quantityChanged
+            ? $this->buildQuantityUpdatedMessage(
+                $quantityProvided ? $quantity : array_sum($pushQuantities),
+                $updatedSkus,
+                $syncedToNet32,
+                $pushQuantities,
+            )
+            : 'Inventory row updated.';
+
+        // Manual LV edits also push LV → Shopify when the SKU is In Shopify,
+        // unless the form already set an explicit Shopify qty above.
+        if (
+            $quantityChanged
+            && array_key_exists(Net32Stores::LV, $pushQuantities)
+            && ($shopifyMessage === null || ! str_contains($shopifyMessage, 'Updated Shopify qty'))
+        ) {
+            $freshForShopify = $this->find($id) ?? array_merge($existing, $record);
+            $shopifyRows     = [$freshForShopify];
+
+            foreach ($alternateRows as $alternate) {
+                $alternateId = (int) ($alternate['id'] ?? 0);
+
+                if ($alternateId <= 0) {
+                    continue;
+                }
+
+                $shopifyRows[] = $this->find($alternateId) ?? $alternate;
+            }
+
+            $shopifySync = $this->pushUpdatedLvQtyToShopify($shopifyRows);
+
+            foreach ($shopifySync['warnings'] as $warning) {
+                $warnings[] = $warning;
+            }
+
+            if ($shopifySync['message'] !== null) {
+                $baseMessage = trim($baseMessage . ' ' . $shopifySync['message']);
+            }
+        }
+
+        if ($shopifyMessage !== null && ! str_starts_with((string) $shopifyMessage, 'ERROR:')) {
+            // Prefer a combined success note when Shopify was updated.
+            if (str_contains($shopifyMessage, 'Updated Shopify qty')) {
+                $baseMessage = trim($baseMessage . ' ' . $shopifyMessage);
+            }
+        }
+
         return $this->withWarnings([
             'ok'      => true,
-            'message' => $quantityChanged
-                ? $this->buildQuantityUpdatedMessage(
-                    $quantityProvided ? $quantity : array_sum($pushQuantities),
-                    $updatedSkus,
-                    $syncedToNet32,
-                    $pushQuantities,
-                )
-                : 'Inventory row updated.',
+            'message' => $baseMessage,
             'id'      => $id,
-        ], $warnings);
+        ], array_values(array_filter(
+            $warnings,
+            static fn ($warning): bool => ! is_string($warning) || ! str_contains($warning, 'Updated Shopify qty'),
+        )));
+    }
+
+    /**
+     * Optional Shopify qty from the edit modal. Pushes immediately when changed.
+     *
+     * @param array<string, mixed> $existing
+     * @param array<string, mixed> $input
+     */
+    private function applyShopifyQtyFromInput(array $existing, array $input, int $id): ?string
+    {
+        if (empty($existing['shopify_exists'])) {
+            return null;
+        }
+
+        if (! array_key_exists('shopify_qty', $input)) {
+            return null;
+        }
+
+        $raw = $input['shopify_qty'];
+
+        if (is_string($raw) && trim($raw) === '') {
+            return null;
+        }
+
+        if ($raw === null || $raw === '') {
+            return null;
+        }
+
+        if (! is_numeric($raw) && ! (is_string($raw) && ctype_digit(trim($raw)))) {
+            return 'ERROR:Shopify qty must be a whole number ≥ 0.';
+        }
+
+        $qty = max(0, (int) $raw);
+        $current = array_key_exists('shopify_qty', $existing) && $existing['shopify_qty'] !== null
+            ? (int) $existing['shopify_qty']
+            : null;
+
+        if ($current === $qty) {
+            return null;
+        }
+
+        $result = $this->updateShopifyQtyOverride($id, ['qty' => $qty]);
+
+        if (! ($result['ok'] ?? false)) {
+            return 'ERROR:' . (string) ($result['message'] ?? 'Could not update Shopify qty.');
+        }
+
+        return (string) ($result['message'] ?? sprintf('Updated Shopify qty to %d.', $qty));
     }
 
     /**
@@ -1065,14 +1311,47 @@ class InventoryModel extends Model
 
         $fresh = $this->find($id) ?? array_merge($existing, $record);
 
+        $message = $this->buildQuantityUpdatedMessage(
+            $quantityProvided ? $quantity : array_sum($pushQuantities),
+            $updatedSkus,
+            true,
+            $pushQuantities,
+        );
+
+        $shopifyQty       = null;
+        $shopifyUpdatedIds = [];
+
+        if (array_key_exists(Net32Stores::LV, $pushQuantities)) {
+            $shopifyRows = [$fresh];
+
+            foreach ($alternateRows as $alternate) {
+                $alternateId = (int) ($alternate['id'] ?? 0);
+
+                if ($alternateId <= 0 || ! isset($alternateApplied[$alternateId])) {
+                    continue;
+                }
+
+                $shopifyRows[] = $this->find($alternateId)
+                    ?? array_merge($alternate, $alternateApplied[$alternateId]);
+            }
+
+            $shopifySync = $this->pushUpdatedLvQtyToShopify($shopifyRows);
+
+            foreach ($shopifySync['warnings'] as $warning) {
+                $warnings[] = $warning;
+            }
+
+            if ($shopifySync['message'] !== null) {
+                $message = trim($message . ' ' . $shopifySync['message']);
+            }
+
+            $shopifyQty        = $shopifySync['shopify_qty'];
+            $shopifyUpdatedIds = $shopifySync['updated_ids'];
+        }
+
         return $this->withWarnings([
             'ok'                 => true,
-            'message'            => $this->buildQuantityUpdatedMessage(
-                $quantityProvided ? $quantity : array_sum($pushQuantities),
-                $updatedSkus,
-                true,
-                $pushQuantities,
-            ),
+            'message'            => $message,
             'id'                 => $id,
             'quantity'           => isset($fresh['quantity']) ? (int) $fresh['quantity'] : null,
             'qty_lv'             => $this->nullableStoreQty($fresh, Net32Stores::LV),
@@ -1082,7 +1361,278 @@ class InventoryModel extends Model
             'net32_exists_lv'    => Net32Stores::existsFromRow($fresh, Net32Stores::LV),
             'net32_exists_brook' => Net32Stores::existsFromRow($fresh, Net32Stores::BROOK),
             'net32_exists_coral' => Net32Stores::existsFromRow($fresh, Net32Stores::CORAL),
+            'shopify_qty'        => $shopifyQty,
+            'shopify_updated_ids'=> $shopifyUpdatedIds,
         ], $warnings);
+    }
+
+    /**
+     * After a manual LV qty change, push LV → Shopify for any In Shopify rows.
+     *
+     * @param list<array<string, mixed>> $rows
+     *
+     * @return array{
+     *     message: string|null,
+     *     warnings: list<string>,
+     *     shopify_qty: int|null,
+     *     updated_ids: list<int>
+     * }
+     */
+    private function pushUpdatedLvQtyToShopify(array $rows): array
+    {
+        $shopify     = service('inventoryShopifyQtySync');
+        $messages    = [];
+        $warnings    = [];
+        $updatedIds  = [];
+        $shopifyQty  = null;
+        $seenItems   = [];
+
+        foreach ($rows as $row) {
+            if (empty($row['shopify_exists'])) {
+                continue;
+            }
+
+            $itemKey = trim((string) ($row['shopify_inventory_item_id'] ?? ''));
+
+            if ($itemKey === '') {
+                $itemKey = 'sku:' . strtolower(trim((string) ($row['sku'] ?? '')));
+            }
+
+            if ($itemKey === 'sku:' || isset($seenItems[$itemKey])) {
+                continue;
+            }
+
+            $seenItems[$itemKey] = true;
+            $result = $shopify->pushLvFromInventoryRow($row);
+
+            if (! empty($result['skipped'])) {
+                continue;
+            }
+
+            if (! ($result['ok'] ?? false)) {
+                $warnings[] = (string) ($result['message'] ?? 'Could not update Shopify qty from LV.');
+
+                continue;
+            }
+
+            if (! empty($result['message'])) {
+                $messages[] = (string) $result['message'];
+            }
+
+            if (array_key_exists('shopify_qty', $result)) {
+                $shopifyQty = $result['shopify_qty'];
+            }
+
+            foreach ($result['updated_ids'] ?? [] as $updatedId) {
+                $updatedId = (int) $updatedId;
+
+                if ($updatedId > 0) {
+                    $updatedIds[] = $updatedId;
+                }
+            }
+        }
+
+        return [
+            'message'     => $messages !== [] ? implode(' ', array_unique($messages)) : null,
+            'warnings'    => array_values(array_unique($warnings)),
+            'shopify_qty' => $shopifyQty,
+            'updated_ids' => array_values(array_unique($updatedIds)),
+        ];
+    }
+
+    /**
+     * Set or clear Shopify qty override for a matched row (and sibling rows sharing the inventory item).
+     *
+     * @return array{
+     *     ok: bool,
+     *     message: string,
+     *     id?: int,
+     *     shopify_qty_override?: int|null,
+     *     shopify_qty?: int|null,
+     *     shopify_exists?: bool,
+     *     updated_rows?: int,
+     *     updated_ids?: list<int>
+     * }
+     */
+    public function updateShopifyQtyOverride(int $id, array $input): array
+    {
+        $existing = $this->find($id);
+
+        if ($existing === null) {
+            return ['ok' => false, 'message' => 'Inventory row not found.'];
+        }
+
+        if (empty($existing['shopify_exists'])) {
+            return ['ok' => false, 'message' => 'Override is only available for products in Shopify.'];
+        }
+
+        $clear = ! empty($input['clear'])
+            || (array_key_exists('qty', $input) && (is_string($input['qty']) ? trim($input['qty']) === '' : $input['qty'] === null));
+
+        $override = null;
+
+        if (! $clear) {
+            if (! array_key_exists('qty', $input)) {
+                return ['ok' => false, 'message' => 'Enter an override quantity, or clear it.'];
+            }
+
+            $raw = $input['qty'];
+
+            if (! is_numeric($raw) && ! (is_string($raw) && ctype_digit(trim($raw)))) {
+                return ['ok' => false, 'message' => 'Override quantity must be a whole number ≥ 0.'];
+            }
+
+            $override = max(0, (int) $raw);
+        }
+
+        $previous = array_key_exists('shopify_qty_override', $existing) && $existing['shopify_qty_override'] !== null
+            ? (int) $existing['shopify_qty_override']
+            : null;
+        $currentShopifyQty = array_key_exists('shopify_qty', $existing) && $existing['shopify_qty'] !== null
+            ? (int) $existing['shopify_qty']
+            : null;
+
+        $ids = $this->findShopifyOverrideSiblingIds($existing);
+
+        if ($ids === []) {
+            $ids = [$id];
+        }
+
+        $inventoryItemId = trim((string) ($existing['shopify_inventory_item_id'] ?? ''));
+        $pushedShopifyQty = $currentShopifyQty;
+
+        // Setting a qty immediately updates Shopify, then clears the override field
+        // so the next cron uses LV again unless the user sets another value.
+        if ($override !== null) {
+            if ($inventoryItemId === '') {
+                return ['ok' => false, 'message' => 'This row is missing a Shopify inventory item ID. Run Match Shopify Products first.'];
+            }
+
+            $needsPush = $currentShopifyQty !== $override;
+
+            if ($needsPush) {
+                $push = service('inventoryShopifyQtySync')->pushSingleQuantity($inventoryItemId, $override);
+
+                if (! $push['ok']) {
+                    return [
+                        'ok'      => false,
+                        'message' => $push['message'] ?? 'Could not update Shopify qty.',
+                    ];
+                }
+
+                $pushedShopifyQty = $override;
+            }
+        }
+
+        if ($override === null && $previous === null) {
+            return [
+                'ok'                   => true,
+                'message'              => 'Shopify override already cleared.',
+                'id'                   => $id,
+                'shopify_qty_override' => null,
+                'shopify_qty'          => $currentShopifyQty,
+                'shopify_exists'       => true,
+                'updated_rows'         => 0,
+                'updated_ids'          => $ids,
+            ];
+        }
+
+        if ($override !== null && $currentShopifyQty === $override && $previous === null) {
+            return [
+                'ok'                   => true,
+                'message'              => sprintf('Shopify qty is already %d.', $override),
+                'id'                   => $id,
+                'shopify_qty_override' => null,
+                'shopify_qty'          => $currentShopifyQty,
+                'shopify_exists'       => true,
+                'updated_rows'         => 0,
+                'updated_ids'          => $ids,
+            ];
+        }
+
+        $update = [];
+
+        if ($override !== null) {
+            $syncedAt = date('Y-m-d H:i:s');
+            // Push applied — keep Qty, clear override so UI does not show "Clear override".
+            $update['shopify_qty_override']    = null;
+            $update['shopify_qty']             = $pushedShopifyQty;
+            $update['shopify_last_pushed_qty'] = $pushedShopifyQty;
+            $update['shopify_qty_synced_at']   = $syncedAt;
+        } else {
+            $update['shopify_qty_override'] = null;
+        }
+
+        $this->builder = null;
+        $this->db->table($this->table)
+            ->whereIn('id', $ids)
+            ->update($update);
+
+        $sku = trim((string) ($existing['sku'] ?? ''));
+        $message = $override === null
+            ? sprintf(
+                'Cleared Shopify qty override%s.',
+                $sku !== '' ? ' for ' . $sku : '',
+            )
+            : sprintf(
+                'Updated Shopify qty%s to %d.',
+                $sku !== '' ? ' for ' . $sku : '',
+                $pushedShopifyQty ?? $override,
+            );
+
+        service('activityLog')->logInventoryShopifyOverride(
+            $existing,
+            $currentShopifyQty,
+            $override === null ? null : ($pushedShopifyQty ?? $override),
+            count($ids),
+            auth()->loggedIn() ? (int) auth()->id() : null,
+        );
+        return [
+            'ok'                   => true,
+            'message'              => $message,
+            'id'                   => $id,
+            'shopify_qty_override' => null,
+            'shopify_qty'          => $override !== null ? $pushedShopifyQty : $currentShopifyQty,
+            'shopify_exists'       => true,
+            'updated_rows'         => count($ids),
+            'updated_ids'          => $ids,
+        ];
+    }
+
+    /**
+     * @param array<string, mixed> $row
+     *
+     * @return list<int>
+     */
+    private function findShopifyOverrideSiblingIds(array $row): array
+    {
+        $itemId = trim((string) ($row['shopify_inventory_item_id'] ?? ''));
+        $sku    = trim((string) ($row['sku'] ?? ''));
+        $id     = (int) ($row['id'] ?? 0);
+
+        $builder = $this->db->table($this->table)->select('id')->where('shopify_exists', 1);
+
+        if ($itemId !== '') {
+            $builder->where('shopify_inventory_item_id', $itemId);
+        } elseif ($sku !== '') {
+            $builder->where('sku', $sku);
+        } elseif ($id > 0) {
+            return [$id];
+        } else {
+            return [];
+        }
+
+        $ids = [];
+
+        foreach ($builder->get()->getResultArray() as $sibling) {
+            $siblingId = (int) ($sibling['id'] ?? 0);
+
+            if ($siblingId > 0) {
+                $ids[] = $siblingId;
+            }
+        }
+
+        return $ids;
     }
 
     /**
@@ -1452,6 +2002,8 @@ class InventoryModel extends Model
         ?string $net32Filter = null,
         ?string $quantityFilter = null,
         ?string $shipStationFilter = null,
+        ?string $shopifyFilter = null,
+        ?string $duplicatesFilter = null,
     ): void {
         if ($sheetName !== null && $sheetName !== '') {
             $this->where('sheet_name', $sheetName);
@@ -1480,11 +2032,24 @@ class InventoryModel extends Model
             $this->applyShipStationStatusFilterToModel($shipStationFilter);
         }
 
+        if ($shopifyFilter === 'missing') {
+            $this->where('shopify_exists', 0);
+        } elseif ($shopifyFilter === 'ok') {
+            $this->groupStart()
+                ->where('shopify_exists', 1)
+                ->where('shopify_checked_at IS NOT NULL', null, false)
+                ->groupEnd();
+        } elseif ($shopifyFilter === 'unchecked') {
+            $this->where('shopify_exists', null);
+        }
+
         if ($quantityFilter === 'zero') {
             $this->where('quantity', 0);
         } elseif ($quantityFilter === 'low') {
             $this->applyLowStockFilterToModel(service('appSettings')->lowStockThreshold());
         }
+
+        $this->applyDuplicatesFilterToModel($duplicatesFilter);
 
         if ($term === null || $term === '') {
             return;
@@ -1498,5 +2063,49 @@ class InventoryModel extends Model
             ->orLike('bin', $term)
             ->orLike('sheet_name', $term)
             ->groupEnd();
+    }
+
+    /**
+     * SKUs present at 2+ distinct sheet/rack/bin locations (case-insensitive SKU).
+     * Same SKU twice in one bin (main + alt) does not count.
+     */
+    private function multiLocationSkuSubquerySql(): string
+    {
+        $table = $this->db->prefixTable($this->table);
+
+        return "LOWER(TRIM(sku)) IN (
+            SELECT sku_key FROM (
+                SELECT LOWER(TRIM(sku)) AS sku_key
+                FROM {$table}
+                WHERE sku IS NOT NULL AND TRIM(sku) <> ''
+                GROUP BY LOWER(TRIM(sku))
+                HAVING COUNT(DISTINCT CONCAT(
+                    LOWER(TRIM(sheet_name)), '|',
+                    LOWER(TRIM(rack)), '|',
+                    LOWER(TRIM(bin))
+                )) > 1
+            ) AS duplicate_skus
+        )";
+    }
+
+    /**
+     * @param \CodeIgniter\Database\BaseBuilder $builder
+     */
+    private function applyDuplicatesFilterToBuilder($builder, ?string $duplicatesFilter): void
+    {
+        if ($duplicatesFilter !== 'multi') {
+            return;
+        }
+
+        $builder->where($this->multiLocationSkuSubquerySql(), null, false);
+    }
+
+    private function applyDuplicatesFilterToModel(?string $duplicatesFilter): void
+    {
+        if ($duplicatesFilter !== 'multi') {
+            return;
+        }
+
+        $this->where($this->multiLocationSkuSubquerySql(), null, false);
     }
 }

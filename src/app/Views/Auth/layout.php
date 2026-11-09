@@ -18,19 +18,22 @@
 
     <style>
         :root {
-            --auth-ink: #111111;
-            --auth-muted: #5c6570;
+            --auth-ink: #212529;
+            --auth-muted: #6c757d;
             --auth-card: #ffffff;
-            --auth-btn: #111111;
-            --auth-btn-hover: #2a2a2a;
+            /* Match AdminLTE / Bootstrap primary used inside the app */
+            --auth-primary: #0d6efd;
+            --auth-primary-hover: #0b5ed7;
+            --auth-primary-active: #0a58ca;
         }
 
         body.auth-body {
             min-height: 100vh;
             margin: 0;
+            font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
             color: var(--auth-ink);
             background:
-                radial-gradient(1200px 600px at 50% -10%, rgba(17, 17, 17, 0.08), transparent 60%),
+                radial-gradient(1200px 600px at 50% -10%, rgba(13, 110, 253, 0.08), transparent 60%),
                 linear-gradient(180deg, #f4f5f7 0%, #e8eaee 100%);
         }
 
@@ -73,11 +76,11 @@
 
         .auth-card {
             border: 0;
-            border-radius: 1rem;
+            border-radius: 0.5rem;
             background: var(--auth-card);
             box-shadow:
-                0 1px 2px rgba(17, 17, 17, 0.04),
-                0 18px 40px rgba(17, 17, 17, 0.08);
+                0 1px 2px rgba(33, 37, 41, 0.04),
+                0 12px 28px rgba(33, 37, 41, 0.08);
         }
 
         .auth-card .card-body {
@@ -87,39 +90,55 @@
         .auth-card .card-title {
             margin-bottom: 1.5rem;
             font-size: 1.35rem;
-            font-weight: 700;
+            font-weight: 600;
             text-align: center;
             color: var(--auth-ink);
         }
 
         .auth-card .btn-primary {
-            --bs-btn-bg: var(--auth-btn);
-            --bs-btn-border-color: var(--auth-btn);
-            --bs-btn-hover-bg: var(--auth-btn-hover);
-            --bs-btn-hover-border-color: var(--auth-btn-hover);
-            --bs-btn-active-bg: #000;
-            --bs-btn-active-border-color: #000;
-            padding: 0.7rem 1rem;
-            font-weight: 600;
-            border-radius: 0.65rem;
+            --bs-btn-color: #fff;
+            --bs-btn-bg: var(--auth-primary);
+            --bs-btn-border-color: var(--auth-primary);
+            --bs-btn-hover-color: #fff;
+            --bs-btn-hover-bg: var(--auth-primary-hover);
+            --bs-btn-hover-border-color: var(--auth-primary-hover);
+            --bs-btn-active-color: #fff;
+            --bs-btn-active-bg: var(--auth-primary-active);
+            --bs-btn-active-border-color: var(--auth-primary-active);
+            --bs-btn-focus-shadow-rgb: 49, 132, 253;
+            padding: 0.5rem 0.75rem;
+            font-weight: 500;
+            border-radius: 0.375rem;
         }
 
+        .auth-card .form-control,
         .auth-card .form-floating > .form-control {
-            border-radius: 0.65rem;
+            border-radius: 0.375rem;
         }
 
         .auth-card .form-floating > .form-control:focus {
-            border-color: #111;
-            box-shadow: 0 0 0 0.2rem rgba(17, 17, 17, 0.12);
+            border-color: #86b7fe;
+            box-shadow: 0 0 0 0.25rem rgba(13, 110, 253, 0.25);
+        }
+
+        .auth-card .form-check-input:checked {
+            background-color: var(--auth-primary);
+            border-color: var(--auth-primary);
+        }
+
+        .auth-card .form-check-input:focus {
+            border-color: #86b7fe;
+            box-shadow: 0 0 0 0.25rem rgba(13, 110, 253, 0.25);
         }
 
         .auth-card a {
-            color: var(--auth-ink);
-            font-weight: 600;
+            color: var(--auth-primary);
+            font-weight: 500;
             text-decoration: none;
         }
 
         .auth-card a:hover {
+            color: var(--auth-primary-hover);
             text-decoration: underline;
         }
     </style>

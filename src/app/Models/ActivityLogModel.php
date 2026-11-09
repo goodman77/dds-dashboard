@@ -30,7 +30,7 @@ class ActivityLogModel extends Model
     protected $createdField          = 'created_at';
     protected $updatedField          = 'updated_at';
     protected array $casts            = [
-        'details' => '?json',
+        'details' => '?json-array',
     ];
 
     /**
@@ -78,16 +78,32 @@ class ActivityLogModel extends Model
     }
 
     /**
+     * @return list<string>
+     */
+    public function statusOptions(): array
+    {
+        return ['completed', 'failed', 'cancelled', 'running', 'queued'];
+    }
+
+    /**
      * @return list<array<string, mixed>>
      */
-    public function paginateLogs(?string $action, int $perPage = 50, string $group = 'logs'): array
-    {
+    public function paginateLogs(
+        ?string $action,
+        int $perPage = 50,
+        string $group = 'logs',
+        ?string $status = null,
+    ): array {
         $this->builder = null;
 
         if ($action !== null && $action !== '') {
             $this->where('action', $action);
         } else {
             $this->whereIn('action', array_keys($this->actionLabels()));
+        }
+
+        if ($status !== null && $status !== '') {
+            $this->where('status', $status);
         }
 
         return $this->orderBy('created_at', 'DESC')
@@ -119,6 +135,9 @@ class ActivityLogModel extends Model
             'inventory_reconcile'         => 'Sheet Reconcile',
             'inventory_qty_sync'          => 'Net32 Qty Sync',
             'inventory_shipstation_check' => 'ShipStation Location Sync',
+            'inventory_shopify_match'     => 'Shopify Product Match',
+            'inventory_shopify_qty_sync'  => 'Shopify Qty Sync',
+            'inventory_shopify_override'  => 'Shopify Qty Update',
             'edit_qty'                    => 'Edit',
             'inventory_delete'            => 'Delete',
         ];

@@ -32,6 +32,8 @@ class BinLocations extends BaseController
         $net32Filter  = trim((string) $this->request->getGet('net32'));
         $quantityFilter = trim((string) $this->request->getGet('qty'));
         $shipStationFilter = trim((string) $this->request->getGet('shipstation'));
+        $shopifyFilter = trim((string) $this->request->getGet('shopify'));
+        $duplicatesFilter = trim((string) $this->request->getGet('duplicates'));
         $perPage      = $this->resolvePerPage();
         $group        = 'bins';
         $sheetNames   = $this->resolveSheetNameOptions();
@@ -41,6 +43,11 @@ class BinLocations extends BaseController
         $qtySyncJobId = $qtySyncJobId > 0 ? $qtySyncJobId : null;
         $shipStationCheckJobId = (int) $this->request->getGet('shipstation_check_job');
         $shipStationCheckJobId = $shipStationCheckJobId > 0 ? $shipStationCheckJobId : null;
+        $shopifyMatchJobId = (int) $this->request->getGet('shopify_match_job');
+        $shopifyMatchJobId = $shopifyMatchJobId > 0 ? $shopifyMatchJobId : null;
+        $shopifyQtySyncJobId = (int) $this->request->getGet('shopify_qty_sync_job');
+        $shopifyQtySyncJobId = $shopifyQtySyncJobId > 0 ? $shopifyQtySyncJobId : null;
+
         $results      = $this->bins->paginateSearch(
             $search !== '' ? $search : null,
             $sheetName !== '' ? $sheetName : null,
@@ -49,9 +56,11 @@ class BinLocations extends BaseController
             $this->normalizeNet32Filter($net32Filter),
             $this->normalizeQuantityFilter($quantityFilter),
             $this->normalizeShipStationFilter($shipStationFilter),
+            $this->normalizeShopifyFilter($shopifyFilter),
+            $this->normalizeDuplicatesFilter($duplicatesFilter),
         );
 
-        $this->bins->pager->only(['q', 'sheet', 'net32', 'qty', 'shipstation', 'per_page']);
+        $this->bins->pager->only(['q', 'sheet', 'net32', 'qty', 'shipstation', 'shopify', 'duplicates', 'per_page']);
 
         return view('bin_locations/index', [
             'title'          => 'Inventory',
@@ -62,6 +71,8 @@ class BinLocations extends BaseController
             'net32Filter'    => $net32Filter,
             'quantityFilter' => $quantityFilter,
             'shipStationFilter' => $shipStationFilter,
+            'shopifyFilter'  => $shopifyFilter,
+            'duplicatesFilter' => $duplicatesFilter,
             'lowStockThreshold' => service('appSettings')->lowStockThreshold(),
             'sheetNames'     => $sheetNames,
             'perPage'        => $perPage,
@@ -69,6 +80,8 @@ class BinLocations extends BaseController
             'defaultPerPage' => self::DEFAULT_PER_PAGE,
             'lastNet32QtySyncAt' => $this->bins->getLastNet32CheckedAt(),
             'lastShipStationCheckAt' => $this->bins->getLastShipStationCheckedAt(),
+            'lastShopifyCheckAt' => $this->bins->getLastShopifyCheckedAt(),
+            'lastShopifyQtySyncAt' => $this->bins->getLastShopifyQtySyncedAt(),
             'spreadsheetUrl' => 'https://docs.google.com/spreadsheets/d/' . config('GoogleSheets')->spreadsheetId,
             'warehouseSpreadsheetUrl' => trim((string) config('GoogleSheets')->warehouseSpreadsheetId) !== ''
                 ? 'https://docs.google.com/spreadsheets/d/' . config('GoogleSheets')->warehouseSpreadsheetId
@@ -82,6 +95,10 @@ class BinLocations extends BaseController
             'qtySyncJobId'     => $qtySyncJobId,
             'shipStationCheckJobStatus' => service('inventoryShipStationCheckJob')->getStatus($shipStationCheckJobId),
             'shipStationCheckJobId'     => $shipStationCheckJobId,
+            'shopifyMatchJobStatus' => service('inventoryShopifyMatchJob')->getStatus($shopifyMatchJobId),
+            'shopifyMatchJobId'     => $shopifyMatchJobId,
+            'shopifyQtySyncJobStatus' => service('inventoryShopifyQtySyncJob')->getStatus($shopifyQtySyncJobId),
+            'shopifyQtySyncJobId'     => $shopifyQtySyncJobId,
             'flashSuccess'   => session()->getFlashdata('success'),
             'flashError'     => session()->getFlashdata('error'),
         ]);
@@ -217,9 +234,13 @@ class BinLocations extends BaseController
             'name'        => (string) ($location['name'] ?? ''),
             'description' => (string) ($location['description'] ?? ''),
             'quantity'    => (int) ($location['quantity'] ?? 0),
-            'qty_lv'      => $this->nullableInt($location['qty_lv'] ?? $location['quantity'] ?? null),
-            'qty_brook'   => $this->nullableInt($location['qty_brook'] ?? null),
-            'qty_coral'   => $this->nullableInt($location['qty_coral'] ?? null),
+            'qty_lv'         => $this->nullableInt($location['qty_lv'] ?? $location['quantity'] ?? null),
+            'qty_brook'      => $this->nullableInt($location['qty_brook'] ?? null),
+            'qty_coral'      => $this->nullableInt($location['qty_coral'] ?? null),
+            'shopify_exists' => array_key_exists('shopify_exists', $location) && $location['shopify_exists'] !== null
+                ? (bool) $location['shopify_exists']
+                : null,
+            'shopify_qty'    => $this->nullableInt($location['shopify_qty'] ?? null),
         ]);
     }
 
@@ -258,9 +279,27 @@ class BinLocations extends BaseController
             ->setJSON($result);
     }
 
+    public function checkShopify(int $id): ResponseInterface
+    {
+        $result = service('inventoryShopifyMatch')->checkRow($id);
+
+        return $this->response
+            ->setStatusCode($result['ok'] ? 200 : 422)
+            ->setJSON($result);
+    }
+
     public function updateQuantity(int $id): ResponseInterface
     {
         $result = $this->bins->updateQuantitiesInline($id, $this->request->getPost());
+
+        return $this->response
+            ->setStatusCode($result['ok'] ? 200 : 422)
+            ->setJSON($result);
+    }
+
+    public function updateShopifyOverride(int $id): ResponseInterface
+    {
+        $result = $this->bins->updateShopifyQtyOverride($id, $this->request->getPost());
 
         return $this->response
             ->setStatusCode($result['ok'] ? 200 : 422)
@@ -334,7 +373,9 @@ class BinLocations extends BaseController
         $mode      = trim((string) $this->request->getPost('import_mode'));
         $isReconcile = $mode !== InventoryImportJobService::MODE_IMPORT;
         $withNet32 = $isReconcile && $this->request->getPost('with_net32') !== null;
+        $withShopify = $isReconcile && $withNet32 && $this->request->getPost('with_shopify') !== null;
         $withShipStation = $isReconcile && $this->request->getPost('with_shipstation') !== null;
+        $withReport = $this->request->getPost('with_report') !== null;
 
         if ($sheetName === '') {
             return redirect()->to($this->inventoryUrl())->with(
@@ -351,6 +392,8 @@ class BinLocations extends BaseController
                 : InventoryImportJobService::MODE_IMPORT,
             $withNet32,
             $withShipStation,
+            $withShopify,
+            $withReport,
         );
 
         $redirectQuery = [];
@@ -377,9 +420,10 @@ class BinLocations extends BaseController
         }
 
         $userId = auth()->loggedIn() ? (int) auth()->id() : null;
+        $withReport = $this->request->getPost('with_report') !== null;
         $dispatch = $sheetName === InventoryQuantitySyncService::ALL_SHEETS
-            ? service('inventoryQtySyncJob')->enqueueForAll($userId)
-            : service('inventoryQtySyncJob')->enqueueForSheet($sheetName, $userId);
+            ? service('inventoryQtySyncJob')->enqueueForAll($userId, $withReport)
+            : service('inventoryQtySyncJob')->enqueueForSheet($sheetName, $userId, $withReport);
 
         $redirectQuery = [];
 
@@ -405,9 +449,10 @@ class BinLocations extends BaseController
         }
 
         $userId = auth()->loggedIn() ? (int) auth()->id() : null;
+        $withReport = $this->request->getPost('with_report') !== null;
         $dispatch = $sheetName === InventoryShipStationCheckService::ALL_SHEETS
-            ? service('inventoryShipStationCheckJob')->enqueueForAll($userId)
-            : service('inventoryShipStationCheckJob')->enqueueForSheet($sheetName, $userId);
+            ? service('inventoryShipStationCheckJob')->enqueueForAll($userId, $withReport)
+            : service('inventoryShipStationCheckJob')->enqueueForSheet($sheetName, $userId, $withReport);
 
         $redirectQuery = [];
 
@@ -419,6 +464,62 @@ class BinLocations extends BaseController
             $dispatch['queued'] ? 'success' : 'error',
             $dispatch['message'],
         );
+    }
+
+    public function matchShopify(): RedirectResponse
+    {
+        $userId   = auth()->loggedIn() ? (int) auth()->id() : null;
+        $withReport = $this->request->getPost('with_report') !== null;
+        $dispatch = service('inventoryShopifyMatchJob')->enqueue($userId, $withReport);
+
+        $redirectQuery = [];
+
+        if (($dispatch['queued'] ?? false) && isset($dispatch['job_id'])) {
+            $redirectQuery['shopify_match_job'] = (int) $dispatch['job_id'];
+        }
+
+        return redirect()->to($this->inventoryUrl($redirectQuery))->with(
+            ($dispatch['queued'] ?? false) ? 'success' : 'error',
+            $dispatch['message'],
+        );
+    }
+
+    public function shopifyMatchStatus(): ResponseInterface
+    {
+        $jobId = $this->request->getGet('job_id');
+
+        $status = service('inventoryShopifyMatchJob')->getStatus($jobId !== null ? (int) $jobId : null)
+            ?? ['status' => 'none'];
+
+        return $this->response->setJSON($status);
+    }
+
+    public function shopifyQtySync(): RedirectResponse
+    {
+        $userId   = auth()->loggedIn() ? (int) auth()->id() : null;
+        $withReport = $this->request->getPost('with_report') !== null;
+        $dispatch = service('inventoryShopifyQtySyncJob')->enqueue($userId, $withReport);
+
+        $redirectQuery = [];
+
+        if (($dispatch['queued'] ?? false) && isset($dispatch['job_id'])) {
+            $redirectQuery['shopify_qty_sync_job'] = (int) $dispatch['job_id'];
+        }
+
+        return redirect()->to($this->inventoryUrl($redirectQuery))->with(
+            ($dispatch['queued'] ?? false) ? 'success' : 'error',
+            $dispatch['message'],
+        );
+    }
+
+    public function shopifyQtySyncStatus(): ResponseInterface
+    {
+        $jobId = $this->request->getGet('job_id');
+
+        $status = service('inventoryShopifyQtySyncJob')->getStatus($jobId !== null ? (int) $jobId : null)
+            ?? ['status' => 'none'];
+
+        return $this->response->setJSON($status);
     }
 
     /**
@@ -446,11 +547,15 @@ class BinLocations extends BaseController
                 'net32'       => trim((string) $this->request->getGet('net32')),
                 'qty'         => trim((string) $this->request->getGet('qty')),
                 'shipstation' => trim((string) $this->request->getGet('shipstation')),
+                'shopify'     => trim((string) $this->request->getGet('shopify')),
+                'duplicates'  => trim((string) $this->request->getGet('duplicates')),
                 'per_page'    => (int) $this->request->getGet('per_page'),
                 'page'        => (int) $this->request->getGet('page'),
                 'import_job'   => (int) $this->request->getGet('import_job'),
                 'qty_sync_job' => (int) $this->request->getGet('qty_sync_job'),
                 'shipstation_check_job' => (int) $this->request->getGet('shipstation_check_job'),
+                'shopify_match_job' => (int) $this->request->getGet('shopify_match_job'),
+                'shopify_qty_sync_job' => (int) $this->request->getGet('shopify_qty_sync_job'),
             ], static fn ($value): bool => $value !== '' && $value !== 0);
         }
 
@@ -477,6 +582,16 @@ class BinLocations extends BaseController
     private function normalizeShipStationFilter(string $filter): ?string
     {
         return in_array($filter, ['missing', 'ok', 'mismatch', 'wrong_warehouse', 'unchecked'], true) ? $filter : null;
+    }
+
+    private function normalizeShopifyFilter(string $filter): ?string
+    {
+        return in_array($filter, ['missing', 'ok', 'unchecked'], true) ? $filter : null;
+    }
+
+    private function normalizeDuplicatesFilter(string $filter): ?string
+    {
+        return $filter === 'multi' ? 'multi' : null;
     }
 
     /**

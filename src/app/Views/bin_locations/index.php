@@ -96,6 +96,28 @@
                                     <i class="bi bi-geo-alt me-2 text-info"></i>ShipStation Location Sync
                                 </button>
                             </li>
+                            <li>
+                                <button
+                                    type="button"
+                                    class="dropdown-item"
+                                    id="shopify-match-btn"
+                                    data-bs-toggle="modal"
+                                    data-bs-target="#shopify-match-modal"
+                                >
+                                    <i class="bi bi-bag-check me-2 text-success"></i>Match Shopify Products
+                                </button>
+                            </li>
+                            <li>
+                                <button
+                                    type="button"
+                                    class="dropdown-item"
+                                    id="shopify-qty-sync-btn"
+                                    data-bs-toggle="modal"
+                                    data-bs-target="#shopify-qty-sync-modal"
+                                >
+                                    <i class="bi bi-bag-plus me-2 text-info"></i>Sync Shopify Qty
+                                </button>
+                            </li>
                         </ul>
                     </div>
                 </div>
@@ -225,39 +247,77 @@
             <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
         </div>
 
-        <div class="row mb-3">
-            <div class="col-md-4">
-                <div class="info-box">
-                    <span class="info-box-icon text-bg-primary"><i class="bi bi-grid-3x3-gap"></i></span>
-                    <div class="info-box-content">
-                        <span class="info-box-text">Inventory Rows</span>
-                        <span class="info-box-number"><?= esc(number_format($totalLocations)) ?></span>
-                    </div>
+        <div id="shopify-match-status-panel" class="alert alert-success d-none">
+            <div class="d-flex justify-content-between align-items-center mb-2 gap-2">
+                <div class="d-flex align-items-center gap-2">
+                    <strong id="shopify-match-status-title">Shopify match running...</strong>
+                    <span id="shopify-match-status-badge" class="badge text-bg-success">running</span>
                 </div>
             </div>
-            <div class="col-md-4">
-                <div class="info-box">
-                    <span class="info-box-icon text-bg-success"><i class="bi bi-clock-history"></i></span>
-                    <div class="info-box-content">
-                        <span class="info-box-text">Last Net32 Qty Sync</span>
-                        <span class="info-box-number" style="font-size: 1rem;" id="last-net32-qty-sync-at">
-                            <?= $lastNet32QtySyncAt ? esc(format_log_datetime($lastNet32QtySyncAt)) : 'Never' ?>
-                        </span>
-                    </div>
-                </div>
+            <div class="d-flex justify-content-between align-items-center mb-1">
+                <span id="shopify-match-progress-label" class="small fw-semibold">0%</span>
             </div>
-            <div class="col-md-4">
-                <div class="info-box">
-                    <span class="info-box-icon text-bg-info"><i class="bi bi-geo-alt"></i></span>
-                    <div class="info-box-content">
-                        <span class="info-box-text">Last ShipStation Check</span>
-                        <span class="info-box-number" style="font-size: 1rem;" id="last-shipstation-check-at">
-                            <?= ! empty($lastShipStationCheckAt) ? esc(format_log_datetime($lastShipStationCheckAt)) : 'Never' ?>
-                        </span>
-                    </div>
-                </div>
+            <div class="progress mb-2" style="height: 1.25rem;" aria-label="Shopify match progress">
+                <div
+                    id="shopify-match-progress-bar"
+                    class="progress-bar progress-bar-striped progress-bar-animated bg-success"
+                    role="progressbar"
+                    aria-valuemin="0"
+                    aria-valuemax="100"
+                    aria-valuenow="0"
+                    style="width: 0%"
+                ></div>
             </div>
+            <div id="shopify-match-status-counts" class="small fw-semibold mb-1"></div>
+            <div id="shopify-match-status-message" class="small mb-0 text-muted"></div>
         </div>
+
+        <div id="shopify-match-complete-panel" class="alert alert-success alert-dismissible fade show d-none" role="alert">
+            <strong id="shopify-match-complete-title">Shopify match finished.</strong>
+            <div id="shopify-match-complete-message" class="mb-0"></div>
+            <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
+        </div>
+
+        <div id="shopify-qty-sync-status-panel" class="alert alert-info d-none">
+            <div class="d-flex justify-content-between align-items-center mb-2 gap-2">
+                <div class="d-flex align-items-center gap-2">
+                    <strong id="shopify-qty-sync-status-title">Shopify qty sync running...</strong>
+                    <span id="shopify-qty-sync-status-badge" class="badge text-bg-info">running</span>
+                </div>
+            </div>
+            <div class="d-flex justify-content-between align-items-center mb-1">
+                <span id="shopify-qty-sync-progress-label" class="small fw-semibold">0%</span>
+            </div>
+            <div class="progress mb-2" style="height: 1.25rem;" aria-label="Shopify qty sync progress">
+                <div
+                    id="shopify-qty-sync-progress-bar"
+                    class="progress-bar progress-bar-striped progress-bar-animated bg-info"
+                    role="progressbar"
+                    aria-valuemin="0"
+                    aria-valuemax="100"
+                    aria-valuenow="0"
+                    style="width: 0%"
+                ></div>
+            </div>
+            <div id="shopify-qty-sync-status-counts" class="small fw-semibold mb-1"></div>
+            <div id="shopify-qty-sync-status-message" class="small mb-0 text-muted"></div>
+        </div>
+
+        <div id="shopify-qty-sync-complete-panel" class="alert alert-success alert-dismissible fade show d-none" role="alert">
+            <strong id="shopify-qty-sync-complete-title">Shopify qty sync finished.</strong>
+            <div id="shopify-qty-sync-complete-message" class="mb-0"></div>
+            <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
+        </div>
+
+        <?= view('partials/sync_status', [
+            'totalRows'              => $totalLocations,
+            'lastNet32QtySyncAt'     => $lastNet32QtySyncAt ?? null,
+            'lastShipStationCheckAt' => $lastShipStationCheckAt ?? null,
+            'lastShopifyCheckAt'     => $lastShopifyCheckAt ?? null,
+            'lastShopifyQtySyncAt'   => $lastShopifyQtySyncAt ?? null,
+            'showInventoryCount'     => true,
+            'showSheetsSync'         => false,
+        ]) ?>
 
         <div class="card">
             <div class="card-header">
@@ -305,6 +365,15 @@
                         </select>
                     </div>
                     <div class="col-lg-2 col-md-4">
+                        <label for="shopify" class="form-label small text-muted mb-1">Shopify status</label>
+                        <select name="shopify" id="shopify" class="form-select">
+                            <option value="">All rows</option>
+                            <option value="missing" <?= ($shopifyFilter ?? '') === 'missing' ? 'selected' : '' ?>>Not in Shopify</option>
+                            <option value="ok" <?= ($shopifyFilter ?? '') === 'ok' ? 'selected' : '' ?>>In Shopify</option>
+                            <option value="unchecked" <?= ($shopifyFilter ?? '') === 'unchecked' ? 'selected' : '' ?>>Not checked</option>
+                        </select>
+                    </div>
+                    <div class="col-lg-2 col-md-4">
                         <label for="qty" class="form-label small text-muted mb-1">Quantity</label>
                         <select name="qty" id="qty" class="form-select">
                             <option value="">All rows</option>
@@ -315,13 +384,22 @@
                         </select>
                     </div>
                     <div class="col-lg-2 col-md-4">
+                        <label for="duplicates" class="form-label small text-muted mb-1">Duplicates</label>
+                        <select name="duplicates" id="duplicates" class="form-select">
+                            <option value="">All rows</option>
+                            <option value="multi" <?= ($duplicatesFilter ?? '') === 'multi' ? 'selected' : '' ?>>
+                                Multi-location (same SKU, different bins)
+                            </option>
+                        </select>
+                    </div>
+                    <div class="col-lg-2 col-md-4">
                         <?php if ($perPage !== $defaultPerPage) : ?>
                             <input type="hidden" name="per_page" value="<?= esc($perPage) ?>">
                         <?php endif ?>
                         <button type="submit" class="btn btn-outline-primary">
                             <i class="bi bi-search"></i> Filter
                         </button>
-                        <?php if ($search !== '' || $sheetFilter !== '' || $net32Filter !== '' || ($quantityFilter ?? '') !== '' || ($shipStationFilter ?? '') !== '') : ?>
+                        <?php if ($search !== '' || $sheetFilter !== '' || $net32Filter !== '' || ($quantityFilter ?? '') !== '' || ($shipStationFilter ?? '') !== '' || ($shopifyFilter ?? '') !== '' || ($duplicatesFilter ?? '') !== '') : ?>
                             <a href="<?= site_url('inventory') ?>" class="btn btn-outline-secondary">Clear</a>
                         <?php endif ?>
                     </div>
@@ -338,6 +416,8 @@
                     'net32Filter'    => $net32Filter,
                     'quantityFilter' => $quantityFilter ?? '',
                     'shipStationFilter' => $shipStationFilter ?? '',
+                    'shopifyFilter'  => $shopifyFilter ?? '',
+                    'duplicatesFilter' => $duplicatesFilter ?? '',
                     'perPage'        => $perPage,
                     'perPageOptions' => $perPageOptions,
                 ]) ?>
@@ -345,16 +425,43 @@
 
                 <div class="table-responsive">
                     <style>
+                        .inventory-table {
+                            font-size: 1rem;
+                        }
+                        .inventory-table > :not(caption) > * > * {
+                            padding: 0.45rem 0.65rem;
+                        }
+                        .inventory-table thead th {
+                            white-space: nowrap;
+                            font-size: 1rem !important;
+                            font-weight: bold !important;
+                            font-family: Arial, Helvetica, sans-serif !important;
+                            text-transform: none;
+                            letter-spacing: 0;
+                            color: #000 !important;
+                            background-color: var(--bs-tertiary-bg, #f8f9fa);
+                        }
+                        .inventory-table thead th strong {
+                            font-size: inherit !important;
+                            font-weight: bold !important;
+                            font-family: inherit !important;
+                            color: inherit !important;
+                        }
+                        .inventory-table .badge {
+                            font-size: 0.78rem;
+                            font-weight: 600;
+                            padding: 0.25em 0.5em;
+                        }
                         .inventory-sku-alt td {
                             background-color: rgba(13, 110, 253, 0.03);
                             border-top: none;
                         }
                         .inventory-sku-alt .inventory-sku-indent {
                             display: inline-block;
-                            width: 1rem;
+                            width: 0.85rem;
                         }
                         .inventory-sku-alt td:first-child {
-                            padding-left: 2.25rem;
+                            padding-left: 1.75rem;
                         }
                         .inventory-has-alts.inventory-sku-main > td {
                             background-color: rgba(13, 110, 253, 0.04);
@@ -384,7 +491,7 @@
                             border-bottom: 2px solid rgba(13, 110, 253, 0.35);
                         }
                         .inventory-description {
-                            max-width: 10rem;
+                            max-width: 9rem;
                         }
                         .inventory-description-text {
                             display: block;
@@ -402,9 +509,9 @@
                             flex-direction: column;
                             flex-wrap: nowrap;
                             align-items: stretch;
-                            gap: 0.25rem;
+                            gap: 0.2rem;
                             max-width: 100%;
-                            min-width: 7.5rem;
+                            min-width: 7.25rem;
                         }
                         .net32-chip {
                             display: inline-flex;
@@ -414,10 +521,10 @@
                             gap: 0.35rem;
                             width: 100%;
                             min-width: 0;
-                            min-height: 1.85rem;
-                            padding: 0.22rem 0.5rem;
+                            min-height: 1.65rem;
+                            padding: 0.18rem 0.45rem;
                             border: 1px solid transparent;
-                            border-radius: 0.4rem;
+                            border-radius: 0.35rem;
                             line-height: 1.2;
                             white-space: nowrap;
                             background: transparent;
@@ -440,8 +547,8 @@
                             opacity: 0.7;
                         }
                         .net32-chip.is-editing {
-                            padding-top: 0.2rem;
-                            padding-bottom: 0.2rem;
+                            padding-top: 0.1rem;
+                            padding-bottom: 0.1rem;
                         }
                         .net32-chip-label {
                             font-size: 0.78rem;
@@ -455,7 +562,7 @@
                             font-weight: 700;
                         }
                         .net32-chip-input {
-                            width: 4rem;
+                            width: 3.75rem;
                             max-width: 100%;
                             padding: 0 0.25rem;
                             border: 1px solid rgba(0, 0, 0, 0.2);
@@ -492,11 +599,11 @@
                             display: none;
                         }
                         td.inventory-net32 {
-                            max-width: 18rem;
+                            max-width: 16rem;
                             white-space: normal;
                         }
                         .inventory-name {
-                            max-width: 9rem;
+                            max-width: 8rem;
                         }
                         .inventory-name-text {
                             display: block;
@@ -504,44 +611,89 @@
                             text-overflow: ellipsis;
                             white-space: nowrap;
                         }
+                        .shipstation-badge-wrap,
+                        .shopify-badge-wrap {
+                            gap: 0.15rem !important;
+                        }
+                        .shopify-qty-chip {
+                            display: inline-flex;
+                            align-items: center;
+                            justify-content: space-between;
+                            gap: 0.35rem;
+                            width: 100%;
+                            min-width: 7.25rem;
+                            min-height: 1.65rem;
+                            padding: 0.18rem 0.45rem;
+                            border: 1px solid rgba(25, 135, 84, 0.35);
+                            border-radius: 0.35rem;
+                            background: rgba(25, 135, 84, 0.1);
+                            color: #146c43;
+                            font: inherit;
+                            line-height: 1.2;
+                            text-align: left;
+                            cursor: pointer;
+                        }
+                        .shopify-qty-chip:hover,
+                        .shopify-qty-chip:focus-visible {
+                            outline: none;
+                            box-shadow: 0 0 0 0.1rem rgba(25, 135, 84, 0.25);
+                        }
+                        .shopify-qty-chip:disabled {
+                            cursor: wait;
+                            opacity: 0.7;
+                        }
+                        .shopify-qty-chip.is-editing {
+                            padding-top: 0.1rem;
+                            padding-bottom: 0.1rem;
+                        }
+                        .shopify-qty-label {
+                            font-size: 0.78rem;
+                            font-weight: 700;
+                            opacity: 0.85;
+                        }
+                        .shopify-qty-value {
+                            font-size: 0.95rem;
+                            font-weight: 700;
+                        }
+                        .shopify-qty-input {
+                            width: 3.75rem;
+                            max-width: 100%;
+                            padding: 0 0.25rem;
+                            border: 1px solid rgba(0, 0, 0, 0.2);
+                            border-radius: 0.25rem;
+                            font-size: 0.95rem;
+                            font-weight: 700;
+                            line-height: 1.2;
+                        }
+                        .inventory-actions .btn-group-sm > .btn {
+                            padding: 0.2rem 0.4rem;
+                            font-size: 0.85rem;
+                        }
                         th.inventory-actions,
                         td.inventory-actions {
-                            position: sticky;
-                            right: 0;
-                            z-index: 2;
-                            width: 11.5rem;
-                            min-width: 11.5rem;
-                            background-color: var(--bs-body-bg, #fff);
-                            box-shadow: -6px 0 8px -6px rgba(0, 0, 0, 0.18);
-                        }
-                        thead th.inventory-actions {
-                            z-index: 3;
-                        }
-                        .inventory-sku-alt td.inventory-actions {
-                            background-color: color-mix(in srgb, #0d6efd 3%, var(--bs-body-bg, #fff));
-                        }
-                        .inventory-has-alts.inventory-sku-main > td.inventory-actions {
-                            background-color: color-mix(in srgb, #0d6efd 4%, var(--bs-body-bg, #fff));
+                            width: 11rem;
+                            min-width: 11rem;
                         }
                     </style>
-                    <table class="table table-hover mb-0 align-middle">
+                    <table class="table table-hover mb-0 align-middle inventory-table">
                         <thead>
                             <tr>
-                                <th>Sheet</th>
-                                <th>Rack</th>
-                                <th>Bin</th>
-                                <th>SKU</th>
-                                <th>Name</th>
-                                <th>Description</th>
-                                <th>Net32</th>
-                                <th>ShipStation</th>
-                                <th class="text-end inventory-actions">Actions</th>
+                                <th><strong>Sheet</strong></th>
+                                <th><strong>Rack</strong></th>
+                                <th><strong>Bin</strong></th>
+                                <th><strong>SKU</strong></th>
+                                <th><strong>Name</strong></th>
+                                <th><strong>Description</strong></th>
+                                <th><strong>Net32</strong></th>
+                                <th><strong>ShipStation</strong></th>
+                                <th><strong>Shopify</strong></th>
+                                <th class="text-end inventory-actions"><strong>Actions</strong></th>
                             </tr>
                         </thead>
                         <tbody>
                             <?php if ($locationGroups === []) : ?>
                                 <tr>
-                                    <td colspan="9" class="text-center text-muted py-4">
+                                    <td colspan="10" class="text-center text-muted py-4">
                                         No inventory rows yet. Click <strong>Import from Google Sheets</strong> or <strong>Add Row</strong>.
                                     </td>
                                 </tr>
@@ -565,6 +717,8 @@
                         'net32Filter'    => $net32Filter,
                         'quantityFilter' => $quantityFilter ?? '',
                         'shipStationFilter' => $shipStationFilter ?? '',
+                        'shopifyFilter'  => $shopifyFilter ?? '',
+                        'duplicatesFilter' => $duplicatesFilter ?? '',
                         'perPage'        => $perPage,
                         'perPageOptions' => $perPageOptions,
                     ]) ?>
@@ -638,6 +792,20 @@
                                 <input
                                     class="form-check-input"
                                     type="checkbox"
+                                    name="with_shopify"
+                                    id="import-with-shopify"
+                                    value="1"
+                                    checked
+                                >
+                                <label class="form-check-label" for="import-with-shopify">
+                                    Also sync Shopify qty
+                                    <span class="text-muted d-block small">After Net32, push LV qty to Shopify for SKUs already marked In Shopify.</span>
+                                </label>
+                            </div>
+                            <div class="form-check">
+                                <input
+                                    class="form-check-input"
+                                    type="checkbox"
                                     name="with_shipstation"
                                     id="import-with-shipstation"
                                     value="1"
@@ -650,7 +818,7 @@
                             </div>
                         </div>
                     </div>
-                    <div class="mb-0">
+                    <div class="mb-3">
                         <label for="import-sheet-name" class="form-label">Sheet tab</label>
                         <select class="form-select" name="sheet_name" id="import-sheet-name" required>
                             <option value="">Choose a sheet...</option>
@@ -659,6 +827,13 @@
                                 <option value="<?= esc($name) ?>"><?= esc($name) ?></option>
                             <?php endforeach ?>
                         </select>
+                    </div>
+                    <div class="form-check mb-0">
+                        <input class="form-check-input" type="checkbox" name="with_report" id="import-with-report" value="1">
+                        <label class="form-check-label" for="import-with-report">
+                            Generate CSV report
+                            <span class="text-muted d-block small">Optional. Download from Logs when finished. Off by default (cron never writes reports).</span>
+                        </label>
                     </div>
                 </div>
                 <div class="modal-footer">
@@ -683,7 +858,7 @@
                 </div>
                 <div class="modal-body">
                     <p class="text-muted small">Pulls live quantities from <strong>LV, Brook, and Coral</strong> and updates the chips on each SKU. Choose one sheet or all sheets. Runs in the background — progress appears below and on the <a href="<?= site_url('logs') ?>">Logs</a> page.</p>
-                    <div class="mb-0">
+                    <div class="mb-3">
                         <label for="qty-sync-sheet-name" class="form-label">Sheet tab</label>
                         <select class="form-select" name="sheet_name" id="qty-sync-sheet-name" required>
                             <option value="">Choose a sheet...</option>
@@ -692,6 +867,13 @@
                                 <option value="<?= esc($name) ?>"><?= esc($name) ?></option>
                             <?php endforeach ?>
                         </select>
+                    </div>
+                    <div class="form-check mb-0">
+                        <input class="form-check-input" type="checkbox" name="with_report" id="qty-sync-with-report" value="1">
+                        <label class="form-check-label" for="qty-sync-with-report">
+                            Generate CSV report
+                            <span class="text-muted d-block small">Optional. Download from Logs when finished. Off by default.</span>
+                        </label>
                     </div>
                 </div>
                 <div class="modal-footer">
@@ -716,7 +898,7 @@
                 </div>
                 <div class="modal-body">
                     <p class="text-muted small">Syncs every SKU on the selected sheet with ShipStation — same as the row pin button. Moves existing SKUs to the correct bin location (does not create new SKUs). Runs in the background; progress appears below.</p>
-                    <div class="mb-0">
+                    <div class="mb-3">
                         <label for="shipstation-check-sheet-name" class="form-label">Sheet tab</label>
                         <select class="form-select" name="sheet_name" id="shipstation-check-sheet-name" required>
                             <option value="">Choose a sheet...</option>
@@ -726,11 +908,89 @@
                             <?php endforeach ?>
                         </select>
                     </div>
+                    <div class="form-check mb-0">
+                        <input class="form-check-input" type="checkbox" name="with_report" id="shipstation-check-with-report" value="1">
+                        <label class="form-check-label" for="shipstation-check-with-report">
+                            Generate CSV report
+                            <span class="text-muted d-block small">Optional. Download from Logs when finished. Off by default.</span>
+                        </label>
+                    </div>
                 </div>
                 <div class="modal-footer">
                     <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Close</button>
                     <button type="submit" class="btn btn-info" id="shipstation-check-submit">
                         <i class="bi bi-geo-alt"></i> Start Location Sync
+                    </button>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
+
+<div class="modal fade" id="shopify-match-modal" tabindex="-1" aria-labelledby="shopify-match-modal-label" aria-hidden="true">
+    <div class="modal-dialog">
+        <div class="modal-content">
+            <form action="<?= site_url('inventory/shopify-match') ?>" method="post" id="shopify-match-form">
+                <?= csrf_field() ?>
+                <div class="modal-header">
+                    <h5 class="modal-title" id="shopify-match-modal-label">Match Shopify Products</h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                </div>
+                <div class="modal-body">
+                    <p class="mb-2">This will pull <strong>active</strong> Shopify products/SKUs and mark each inventory row as in Shopify or not.</p>
+                    <ul class="text-muted small mb-3">
+                        <li>Only <strong>active</strong> products (draft/archived are skipped)</li>
+                        <li>SKU match is <strong>case-insensitive</strong> (HB5213 = hb5213)</li>
+                        <li>Shows product count vs SKU count, and which Shopify SKUs are missing from inventory</li>
+                        <li>Does not change Shopify quantities (use Sync Shopify Qty for that)</li>
+                    </ul>
+                    <div class="form-check mb-0">
+                        <input class="form-check-input" type="checkbox" name="with_report" id="shopify-match-with-report" value="1">
+                        <label class="form-check-label" for="shopify-match-with-report">
+                            Generate CSV report
+                            <span class="text-muted d-block small">Optional. Download from Logs when finished. Off by default.</span>
+                        </label>
+                    </div>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+                    <button type="submit" class="btn btn-success" id="shopify-match-submit">
+                        <i class="bi bi-bag-check"></i> Start Match
+                    </button>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
+
+<div class="modal fade" id="shopify-qty-sync-modal" tabindex="-1" aria-labelledby="shopify-qty-sync-modal-label" aria-hidden="true">
+    <div class="modal-dialog">
+        <div class="modal-content">
+            <form action="<?= site_url('inventory/shopify-qty-sync') ?>" method="post" id="shopify-qty-sync-form">
+                <?= csrf_field() ?>
+                <div class="modal-header">
+                    <h5 class="modal-title" id="shopify-qty-sync-modal-label">Sync Shopify Qty</h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                </div>
+                <div class="modal-body">
+                    <p class="mb-2">This will push quantities from the dashboard to Shopify for matched products only.</p>
+                    <ul class="text-muted small mb-3">
+                        <li>Only rows already marked <strong>In Shopify</strong></li>
+                        <li>Pushes <strong>LV qty</strong> from the dashboard</li>
+                        <li>Skips SKUs already matching the last pushed qty</li>
+                    </ul>
+                    <div class="form-check mb-0">
+                        <input class="form-check-input" type="checkbox" name="with_report" id="shopify-qty-sync-with-report" value="1">
+                        <label class="form-check-label" for="shopify-qty-sync-with-report">
+                            Generate CSV report
+                            <span class="text-muted d-block small">Optional. Download from Logs when finished. Off by default.</span>
+                        </label>
+                    </div>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+                    <button type="submit" class="btn btn-info" id="shopify-qty-sync-submit">
+                        <i class="bi bi-bag-plus"></i> Start Shopify Qty Sync
                     </button>
                 </div>
             </form>
@@ -816,23 +1076,18 @@
                                     <input type="number" min="0" class="form-control" id="inventory-qty-coral" name="qty_coral" placeholder="—">
                                 </div>
                             </div>
-                            <div id="inventory-qty-split-preview" class="inventory-qty-split mt-2">
-                                <div class="d-flex flex-wrap gap-2">
-                                    <span class="net32-chip is-in inventory-split-chip">
-                                        <span class="net32-chip-label">LV</span>
-                                        <strong id="inventory-split-lv">—</strong>
-                                    </span>
-                                    <span class="net32-chip is-in inventory-split-chip">
-                                        <span class="net32-chip-label">Brook</span>
-                                        <strong id="inventory-split-brook">—</strong>
-                                    </span>
-                                    <span class="net32-chip is-in inventory-split-chip">
-                                        <span class="net32-chip-label">Coral</span>
-                                        <strong id="inventory-split-coral">—</strong>
-                                    </span>
-                                </div>
-                                <div id="inventory-qty-split-note" class="form-text mb-0 mt-1">
-                                    Type a total to auto-fill 60/20/20, or edit LV / Brook / Coral one at a time.
+                            <div class="row g-2 mt-2 d-none" id="inventory-shopify-qty-field">
+                                <div class="col-md-4">
+                                    <label for="inventory-shopify-qty" class="form-label small mb-1">Shopify qty</label>
+                                    <input
+                                        type="number"
+                                        min="0"
+                                        class="form-control"
+                                        id="inventory-shopify-qty"
+                                        name="shopify_qty"
+                                        placeholder="—"
+                                    >
+                                    <div class="form-text mb-0">Updates Shopify immediately on save.</div>
                                 </div>
                             </div>
                         </div>
@@ -861,9 +1116,13 @@
 const importInitialStatus = <?= json_encode($importJobStatus, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP) ?>;
 const qtySyncInitialStatus = <?= json_encode($qtySyncJobStatus, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP) ?>;
 const shipStationCheckInitialStatus = <?= json_encode($shipStationCheckJobStatus, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP) ?>;
+const shopifyMatchInitialStatus = <?= json_encode($shopifyMatchJobStatus ?? null, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP) ?>;
+const shopifyQtySyncInitialStatus = <?= json_encode($shopifyQtySyncJobStatus ?? null, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP) ?>;
 const importStatusUrl = <?= json_encode(site_url('inventory/import-status')) ?>;
 const qtySyncStatusUrl = <?= json_encode(site_url('inventory/qty-sync-status')) ?>;
 const shipStationCheckStatusUrl = <?= json_encode(site_url('inventory/shipstation-check-status')) ?>;
+const shopifyMatchStatusUrl = <?= json_encode(site_url('inventory/shopify-match-status')) ?>;
+const shopifyQtySyncStatusUrl = <?= json_encode(site_url('inventory/shopify-qty-sync-status')) ?>;
 const importCancelUrl = <?= json_encode(site_url('inventory/import/cancel')) ?>;
 const qtySyncCancelUrl = <?= json_encode(site_url('inventory/qty-sync/cancel')) ?>;
 const shipStationCheckCancelUrl = <?= json_encode(site_url('inventory/shipstation-check/cancel')) ?>;
@@ -872,6 +1131,8 @@ const importCsrfHash = <?= json_encode(csrf_hash()) ?>;
 const importJobIdFromUrl = <?= json_encode((int) ($importJobId ?? 0)) ?>;
 const qtySyncJobIdFromUrl = <?= json_encode((int) ($qtySyncJobId ?? 0)) ?>;
 const shipStationCheckJobIdFromUrl = <?= json_encode((int) ($shipStationCheckJobId ?? 0)) ?>;
+const shopifyMatchJobIdFromUrl = <?= json_encode((int) ($shopifyMatchJobId ?? 0)) ?>;
+const shopifyQtySyncJobIdFromUrl = <?= json_encode((int) ($shopifyQtySyncJobId ?? 0)) ?>;
 const inventoryStoreUrl = <?= json_encode(site_url('inventory')) ?>;
 const inventorySheetNames = <?= json_encode(array_values($sheetNames), JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP) ?>;
 const ALERT_DISMISS_MS = 20000;
@@ -944,13 +1205,10 @@ window.addEventListener('pageshow', function (event) {
     const qtyLvInput = document.getElementById('inventory-qty-lv');
     const qtyBrookInput = document.getElementById('inventory-qty-brook');
     const qtyCoralInput = document.getElementById('inventory-qty-coral');
+    const shopifyQtyField = document.getElementById('inventory-shopify-qty-field');
+    const shopifyQtyInput = document.getElementById('inventory-shopify-qty');
     const storeQtyInputs = [qtyLvInput, qtyBrookInput, qtyCoralInput].filter(Boolean);
     const currentStoreQtys = document.getElementById('inventory-current-store-qtys');
-    const splitPreview = document.getElementById('inventory-qty-split-preview');
-    const splitLv = document.getElementById('inventory-split-lv');
-    const splitBrook = document.getElementById('inventory-split-brook');
-    const splitCoral = document.getElementById('inventory-split-coral');
-    const splitNote = document.getElementById('inventory-qty-split-note');
     const isMainInput = document.getElementById('inventory-is-main-sku');
     let applyingSplit = false;
     const mainSkuField = document.getElementById('inventory-main-sku-field');
@@ -968,7 +1226,6 @@ window.addEventListener('pageshow', function (event) {
     }
 
     function showInventoryModal() {
-        updateSplitPreview();
         bootstrap.Modal.getOrCreateInstance(modalEl).show();
     }
 
@@ -988,16 +1245,6 @@ window.addEventListener('pageshow', function (event) {
         return { lv: n - brook - coral, brook, coral };
     }
 
-    function storeQtyValue(input) {
-        if (!input) {
-            return null;
-        }
-
-        const raw = String(input.value || '').trim();
-
-        return raw === '' ? null : Math.max(0, parseInt(raw, 10) || 0);
-    }
-
     function setStoreQtyInputs(lv, brook, coral) {
         applyingSplit = true;
 
@@ -1006,7 +1253,19 @@ window.addEventListener('pageshow', function (event) {
         if (qtyCoralInput) qtyCoralInput.value = coral === null || coral === undefined || coral === '' ? '' : String(coral);
 
         applyingSplit = false;
-        updateSplitPreview();
+    }
+
+    function setShopifyQtyField(exists, qty) {
+        if (!shopifyQtyField || !shopifyQtyInput) {
+            return;
+        }
+
+        const inShopify = exists === true || exists === 1 || exists === '1';
+        shopifyQtyField.classList.toggle('d-none', !inShopify);
+        shopifyQtyInput.disabled = !inShopify;
+        shopifyQtyInput.value = inShopify && qty !== null && qty !== undefined && qty !== ''
+            ? String(qty)
+            : '';
     }
 
     function setCurrentStoreQtys(data) {
@@ -1029,58 +1288,11 @@ window.addEventListener('pageshow', function (event) {
             + formatStoreQty(data.qty_coral);
     }
 
-    function updateSplitPreview() {
-        if (!splitPreview) {
-            return;
-        }
-
-        const totalRaw = quantityInput ? String(quantityInput.value || '').trim() : '';
-        const lv = storeQtyValue(qtyLvInput);
-        const brook = storeQtyValue(qtyBrookInput);
-        const coral = storeQtyValue(qtyCoralInput);
-
-        if (splitLv) splitLv.textContent = lv === null ? '—' : String(lv);
-        if (splitBrook) splitBrook.textContent = brook === null ? '—' : String(brook);
-        if (splitCoral) splitCoral.textContent = coral === null ? '—' : String(coral);
-
-        if (!splitNote) {
-            return;
-        }
-
-        if (totalRaw !== '') {
-            const split = splitQuantity(totalRaw);
-            splitNote.textContent = 'Total '
-                + totalRaw
-                + ' will split to LV '
-                + split.lv
-                + ' · Brook '
-                + split.brook
-                + ' · Coral '
-                + split.coral
-                + '.';
-            return;
-        }
-
-        if (lv === null && brook === null && coral === null) {
-            splitNote.textContent = form.dataset.formMode === 'edit'
-                ? 'Leave store qtys blank to keep current values, or edit only the stores you want to change.'
-                : 'Type a total for 60/20/20, or set LV / Brook / Coral separately.';
-            return;
-        }
-
-        const parts = [];
-        if (lv !== null) parts.push('LV ' + lv);
-        if (brook !== null) parts.push('Brook ' + brook);
-        if (coral !== null) parts.push('Coral ' + coral);
-        splitNote.textContent = 'Will update ' + parts.join(' · ') + ' on save.';
-    }
-
     if (quantityInput) {
         quantityInput.addEventListener('input', function () {
             const raw = String(quantityInput.value || '').trim();
 
             if (raw === '') {
-                updateSplitPreview();
                 return;
             }
 
@@ -1098,8 +1310,6 @@ window.addEventListener('pageshow', function (event) {
             if (quantityInput && String(quantityInput.value || '').trim() !== '') {
                 quantityInput.value = '';
             }
-
-            updateSplitPreview();
         });
     });
 
@@ -1144,6 +1354,7 @@ window.addEventListener('pageshow', function (event) {
         if (quantityInput) quantityInput.value = '0';
         setStoreQtyInputs(0, 0, 0);
         setCurrentStoreQtys(null);
+        setShopifyQtyField(false, null);
 
         if (isMainInput) {
             isMainInput.checked = true;
@@ -1181,6 +1392,7 @@ window.addEventListener('pageshow', function (event) {
         if (quantityInput) quantityInput.value = '0';
         setStoreQtyInputs(0, 0, 0);
         setCurrentStoreQtys(null);
+        setShopifyQtyField(false, null);
 
         if (isMainInput) {
             isMainInput.checked = false;
@@ -1470,6 +1682,7 @@ window.addEventListener('pageshow', function (event) {
                         data.qty_coral
                     );
                     setCurrentStoreQtys(data);
+                    setShopifyQtyField(data.shopify_exists, data.shopify_qty);
                     if (isMainInput) isMainInput.checked = !!data.is_main_sku;
 
                     showInventoryModal();
@@ -1589,7 +1802,7 @@ window.addEventListener('pageshow', function (event) {
     }
 
     function setRowChipsDisabled(row, disabled) {
-        row?.querySelectorAll?.('.net32-chip-editable').forEach(function (chip) {
+        row?.querySelectorAll?.('.net32-chip-editable, .shopify-qty-chip-editable').forEach(function (chip) {
             chip.disabled = disabled;
         });
     }
@@ -1783,6 +1996,19 @@ window.addEventListener('pageshow', function (event) {
                     const data = result.data || {};
                     updateNet32Badges(row, data);
 
+                    if (Object.prototype.hasOwnProperty.call(data, 'shopify_qty') && data.shopify_qty !== null && data.shopify_qty !== undefined) {
+                        let shopifyIds = (data.shopify_updated_ids && data.shopify_updated_ids.length)
+                            ? data.shopify_updated_ids.slice()
+                            : (data.id ? [data.id] : []);
+                        if (!shopifyIds.length) {
+                            const rowIdMatch = String(button.dataset.checkUrl || '').match(/\/inventory\/(\d+)\/check-qty/);
+                            if (rowIdMatch) {
+                                shopifyIds = [Number(rowIdMatch[1])];
+                            }
+                        }
+                        refreshShopifyQtyChips(shopifyIds, data.shopify_qty);
+                    }
+
                     showCheckQtyFeedback(button, data.message || 'Quantity check finished.', !result.ok);
                 })
                 .catch(function () {
@@ -1825,6 +2051,9 @@ window.addEventListener('pageshow', function (event) {
         }
 
         cancelChipEdit();
+        if (typeof cancelShopifyQtyEdit === 'function') {
+            cancelShopifyQtyEdit();
+        }
 
         const action = chip.dataset.net32Action || 'store';
         const store = chip.dataset.net32Store || '';
@@ -1933,6 +2162,13 @@ window.addEventListener('pageshow', function (event) {
 
                     if (result.ok) {
                         updateNet32Badges(row, data);
+
+                        if (Object.prototype.hasOwnProperty.call(data, 'shopify_qty') && data.shopify_qty !== null && data.shopify_qty !== undefined) {
+                            const shopifyIds = (data.shopify_updated_ids && data.shopify_updated_ids.length)
+                                ? data.shopify_updated_ids
+                                : (data.id ? [data.id] : []);
+                            refreshShopifyQtyChips(shopifyIds, data.shopify_qty);
+                        }
                     }
 
                     const feedbackAnchor = row.querySelector('.check-inventory-qty') || chip;
@@ -1975,6 +2211,327 @@ window.addEventListener('pageshow', function (event) {
             startChipEdit(chip);
         });
     });
+
+    let activeShopifyQtyEdit = null;
+
+    function cancelShopifyQtyEdit() {
+        if (!activeShopifyQtyEdit) {
+            return;
+        }
+
+        const { chip, valueEl, previousText, input } = activeShopifyQtyEdit;
+
+        if (input && input.parentNode) {
+            input.remove();
+        }
+
+        if (valueEl) {
+            valueEl.textContent = previousText;
+        }
+
+        chip.classList.remove('is-editing');
+        chip.disabled = false;
+        activeShopifyQtyEdit = null;
+    }
+
+    function shopifyBadgeWrapId(wrap) {
+        if (wrap.dataset.inventoryId) {
+            return String(wrap.dataset.inventoryId);
+        }
+
+        const fromOverride = String(wrap.dataset.shopifyQtyUpdateUrl || '').match(/\/inventory\/(\d+)\/shopify-override/);
+        return fromOverride ? fromOverride[1] : null;
+    }
+
+    function refreshShopifyQtyChips(updatedIds, shopifyQty) {
+        const idSet = {};
+        (updatedIds || []).forEach(function (id) {
+            idSet[String(id)] = true;
+        });
+
+        document.querySelectorAll('.shopify-badge-wrap').forEach(function (wrap) {
+            const wrapId = shopifyBadgeWrapId(wrap);
+            if (!wrapId || !idSet[wrapId]) {
+                return;
+            }
+
+            const chip = wrap.querySelector('.shopify-qty-chip-editable');
+            const valueEl = wrap.querySelector('.shopify-qty-value');
+            const hasQty = shopifyQty !== null && shopifyQty !== undefined && shopifyQty !== '';
+
+            if (chip) {
+                chip.dataset.currentQty = hasQty ? String(shopifyQty) : '';
+                chip.title = 'Shopify available qty — click to edit';
+            }
+
+            if (valueEl) {
+                valueEl.textContent = hasQty ? formatStoreQty(shopifyQty) : '—';
+            }
+        });
+    }
+
+    function updateShopifyBadges(updatedIds, data) {
+        const idSet = {};
+        (updatedIds || []).forEach(function (id) {
+            idSet[String(id)] = true;
+        });
+
+        const exists = data.shopify_exists === true;
+        const shopifyQty = Object.prototype.hasOwnProperty.call(data, 'shopify_qty') ? data.shopify_qty : null;
+        const hasQty = exists && shopifyQty !== null && shopifyQty !== undefined && shopifyQty !== '';
+        const displayQty = hasQty ? formatStoreQty(shopifyQty) : '—';
+
+        document.querySelectorAll('.shopify-badge-wrap').forEach(function (wrap) {
+            const wrapId = shopifyBadgeWrapId(wrap);
+            if (!wrapId || !idSet[wrapId]) {
+                return;
+            }
+
+            const overrideUrl = '/inventory/' + wrapId + '/shopify-override';
+
+            if (exists) {
+                wrap.setAttribute('data-shopify-qty-update-url', overrideUrl);
+                wrap.dataset.shopifyQtyUpdateUrl = overrideUrl;
+                wrap.innerHTML = ''
+                    + '<span class="badge text-bg-success">In Shopify</span>'
+                    + '<button type="button" class="shopify-qty-chip shopify-qty-chip-editable"'
+                    + ' data-shopify-qty-action="edit"'
+                    + ' data-current-qty="' + (hasQty ? String(Number(shopifyQty)) : '') + '"'
+                    + ' title="Shopify available qty — click to edit">'
+                    + '<span class="shopify-qty-label">Qty</span>'
+                    + '<strong class="shopify-qty-value">' + displayQty + '</strong>'
+                    + '</button>';
+            } else {
+                wrap.removeAttribute('data-shopify-qty-update-url');
+                delete wrap.dataset.shopifyQtyUpdateUrl;
+                wrap.innerHTML = '<span class="badge text-bg-danger">Not in Shopify</span>';
+            }
+        });
+    }
+
+    function postShopifyQty(url, qty, row, chip) {
+        if (chip) {
+            chip.disabled = true;
+        }
+
+        setRowChipsDisabled(row, true);
+        showRowProcessing(row, 'Updating Shopify qty...');
+
+        const body = new URLSearchParams();
+        body.set('qty', String(qty));
+
+        return fetch(url, {
+            method: 'POST',
+            headers: {
+                'X-Requested-With': 'XMLHttpRequest',
+                'Accept': 'application/json',
+                'Content-Type': 'application/x-www-form-urlencoded',
+            },
+            body: body.toString(),
+        })
+            .then(function (response) {
+                return response.json().then(function (data) {
+                    return { ok: response.ok, data: data };
+                }).catch(function () {
+                    return {
+                        ok: false,
+                        data: { message: 'Unexpected response while updating Shopify qty.' },
+                    };
+                });
+            })
+            .then(function (result) {
+                const data = result.data || {};
+
+                if (chip) {
+                    chip.disabled = false;
+                    chip.classList.remove('is-editing');
+                }
+
+                setRowChipsDisabled(row, false);
+
+                if (result.ok) {
+                    const shopifyQty = Object.prototype.hasOwnProperty.call(data, 'shopify_qty')
+                        ? data.shopify_qty
+                        : qty;
+                    refreshShopifyQtyChips(data.updated_ids || [], shopifyQty);
+                }
+
+                const feedbackAnchor = row.querySelector('.check-inventory-qty') || chip || row;
+                showCheckQtyFeedback(
+                    feedbackAnchor,
+                    data.message || (result.ok ? 'Shopify qty updated.' : 'Could not update Shopify qty.'),
+                    !result.ok,
+                );
+
+                return result;
+            })
+            .catch(function () {
+                if (chip) {
+                    chip.disabled = false;
+                    chip.classList.remove('is-editing');
+                }
+
+                setRowChipsDisabled(row, false);
+
+                const feedbackAnchor = row.querySelector('.check-inventory-qty') || chip || row;
+                showCheckQtyFeedback(feedbackAnchor, 'Could not update Shopify qty. Try again.', true);
+            });
+    }
+
+    function startShopifyQtyEdit(chip) {
+        if (!chip || chip.disabled || chip.classList.contains('is-editing')) {
+            return;
+        }
+
+        cancelShopifyQtyEdit();
+        cancelChipEdit();
+
+        const wrap = chip.closest('.shopify-badge-wrap');
+        const url = wrap?.dataset.shopifyQtyUpdateUrl;
+        const row = chip.closest('tr');
+        const valueEl = chip.querySelector('.shopify-qty-value');
+
+        if (!url || !row || !valueEl) {
+            return;
+        }
+
+        const previousText = valueEl.textContent || '—';
+        const input = document.createElement('input');
+        input.type = 'number';
+        input.min = '0';
+        input.step = '1';
+        input.className = 'shopify-qty-input';
+        input.setAttribute('aria-label', 'Shopify quantity');
+        input.value = chip.dataset.currentQty || '';
+        input.placeholder = 'Qty';
+
+        valueEl.textContent = '';
+        valueEl.appendChild(input);
+        chip.classList.add('is-editing');
+        activeShopifyQtyEdit = { chip, valueEl, previousText, input, url, row };
+        input.focus();
+        input.select();
+
+        function restore() {
+            valueEl.textContent = previousText;
+            chip.classList.remove('is-editing');
+            chip.disabled = false;
+            activeShopifyQtyEdit = null;
+        }
+
+        function finish(save) {
+            if (!activeShopifyQtyEdit || activeShopifyQtyEdit.chip !== chip) {
+                return;
+            }
+
+            const raw = String(input.value || '').trim();
+            activeShopifyQtyEdit = null;
+
+            if (!save || raw === '') {
+                restore();
+                return;
+            }
+
+            const qty = Math.max(0, parseInt(raw, 10) || 0);
+            valueEl.textContent = String(qty);
+            chip.classList.remove('is-editing');
+            chip.disabled = true;
+
+            postShopifyQty(url, qty, row, chip);
+        }
+
+        input.addEventListener('keydown', function (event) {
+            if (event.key === 'Enter') {
+                event.preventDefault();
+                event.stopPropagation();
+                finish(true);
+            } else if (event.key === 'Escape') {
+                event.preventDefault();
+                finish(false);
+            }
+        });
+
+        input.addEventListener('blur', function () {
+            window.setTimeout(function () {
+                if (activeShopifyQtyEdit && activeShopifyQtyEdit.chip === chip) {
+                    finish(false);
+                }
+            }, 120);
+        });
+    }
+
+    document.addEventListener('click', function (event) {
+        const chip = event.target.closest('.shopify-qty-chip-editable');
+
+        if (!chip || event.target.closest('.shopify-qty-input')) {
+            return;
+        }
+
+        startShopifyQtyEdit(chip);
+    });
+
+    document.querySelectorAll('.check-shopify-sku').forEach(function (button) {
+        button.addEventListener('click', function () {
+            const checkUrl = button.dataset.checkShopifyUrl;
+            const row = button.closest('tr');
+
+            if (!checkUrl || !row) {
+                return;
+            }
+
+            const originalHtml = button.innerHTML;
+            button.disabled = true;
+            button.innerHTML = '<span class="spinner-border spinner-border-sm" role="status" aria-hidden="true"></span>';
+
+            fetch(checkUrl, {
+                method: 'POST',
+                headers: {
+                    'X-Requested-With': 'XMLHttpRequest',
+                    'Accept': 'application/json',
+                },
+            })
+                .then(function (response) {
+                    return response.json().then(function (data) {
+                        return { ok: response.ok, data: data };
+                    }).catch(function () {
+                        return {
+                            ok: false,
+                            data: { message: 'Unexpected response while checking Shopify.' },
+                        };
+                    });
+                })
+                .then(function (result) {
+                    const data = result.data || {};
+                    let updatedIds = (data.updated_ids && data.updated_ids.length)
+                        ? data.updated_ids.slice()
+                        : (data.id ? [data.id] : []);
+
+                    if (!updatedIds.length) {
+                        const rowIdMatch = String(checkUrl).match(/\/inventory\/(\d+)\/check-shopify/);
+                        if (rowIdMatch) {
+                            updatedIds = [Number(rowIdMatch[1])];
+                        }
+                    }
+
+                    if (result.ok && Object.prototype.hasOwnProperty.call(data, 'shopify_exists')) {
+                        updateShopifyBadges(updatedIds, data);
+                    }
+
+                    showCheckQtyFeedback(
+                        button,
+                        data.message || (result.ok ? 'Shopify check finished.' : 'Could not check Shopify.'),
+                        !result.ok,
+                    );
+                })
+                .catch(function () {
+                    showCheckQtyFeedback(button, 'Could not check Shopify. Try again.', true);
+                })
+                .finally(function () {
+                    button.disabled = false;
+                    button.innerHTML = originalHtml;
+                });
+        });
+    });
 })();
 
 (function () {
@@ -1982,7 +2539,26 @@ window.addEventListener('pageshow', function (event) {
     const reconcileMode = document.getElementById('import-mode-reconcile');
     const importMode = document.getElementById('import-mode-import');
     const net32Checkbox = document.getElementById('import-with-net32');
+    const shopifyCheckbox = document.getElementById('import-with-shopify');
     const shipstationCheckbox = document.getElementById('import-with-shipstation');
+
+    function syncShopifyWithNet32(forceCheck) {
+        if (!shopifyCheckbox || !net32Checkbox) {
+            return;
+        }
+
+        const net32On = !!net32Checkbox.checked && !net32Checkbox.disabled;
+        shopifyCheckbox.disabled = !net32On;
+
+        if (!net32On) {
+            shopifyCheckbox.checked = false;
+            return;
+        }
+
+        if (forceCheck) {
+            shopifyCheckbox.checked = true;
+        }
+    }
 
     function syncPipelineOptionsVisibility() {
         const show = reconcileMode?.checked ?? true;
@@ -1998,7 +2574,13 @@ window.addEventListener('pageshow', function (event) {
         if (shipstationCheckbox) {
             shipstationCheckbox.disabled = !show;
         }
+
+        syncShopifyWithNet32(show && !!net32Checkbox?.checked);
     }
+
+    net32Checkbox?.addEventListener('change', function () {
+        syncShopifyWithNet32(!!net32Checkbox.checked);
+    });
 
     reconcileMode?.addEventListener('change', syncPipelineOptionsVisibility);
     importMode?.addEventListener('change', syncPipelineOptionsVisibility);
@@ -2250,7 +2832,7 @@ document.getElementById('shipstation-check-form')?.addEventListener('submit', fu
                 completeTitle.textContent = status.import_mode === 'reconcile' ? 'Sync cancelled.' : 'Import cancelled.';
             } else if (status.status === 'completed') {
                 completeTitle.textContent = status.import_mode === 'reconcile'
-                    ? ((status.with_net32 || status.with_shipstation) ? 'Full sync finished.' : 'Reconcile finished.')
+                    ? ((status.with_net32 || status.with_shopify || status.with_shipstation) ? 'Full sync finished.' : 'Reconcile finished.')
                     : 'Import finished.';
             } else {
                 completeTitle.textContent = status.import_mode === 'reconcile' ? 'Sync failed.' : 'Import failed.';
@@ -3133,6 +3715,417 @@ document.getElementById('shipstation-check-form')?.addEventListener('submit', fu
         const finishedAt = new Date(String(shipStationCheckInitialStatus.finished_at).replace(' ', 'T'));
         if (!Number.isNaN(finishedAt.getTime()) && (Date.now() - finishedAt.getTime()) < 15000) {
             showComplete(shipStationCheckInitialStatus);
+        }
+    }
+})();
+</script>
+
+<script>
+(function () {
+    const panel = document.getElementById('shopify-match-status-panel');
+    const completePanel = document.getElementById('shopify-match-complete-panel');
+    const progressBar = document.getElementById('shopify-match-progress-bar');
+    const progressLabel = document.getElementById('shopify-match-progress-label');
+    const statusBadge = document.getElementById('shopify-match-status-badge');
+    const statusCounts = document.getElementById('shopify-match-status-counts');
+    const statusMessage = document.getElementById('shopify-match-status-message');
+    const completeMessage = document.getElementById('shopify-match-complete-message');
+    const completeTitle = document.getElementById('shopify-match-complete-title');
+    const shopifyMatchBtn = document.getElementById('shopify-match-btn');
+    const shopifyMatchSubmit = document.getElementById('shopify-match-submit');
+    let pollTimer = null;
+    let activeJobId = shopifyMatchJobIdFromUrl > 0
+        ? shopifyMatchJobIdFromUrl
+        : (shopifyMatchInitialStatus?.job_id ?? null);
+
+    function setShopifyMatchControlsDisabled(disabled) {
+        if (shopifyMatchBtn) shopifyMatchBtn.disabled = disabled;
+        if (shopifyMatchSubmit) shopifyMatchSubmit.disabled = disabled;
+    }
+
+    function updateLastShopifyDisplay(status) {
+        const element = document.getElementById('last-shopify-check-at');
+        if (!element || !status?.last_shopify_check_at_display) {
+            return;
+        }
+        element.textContent = status.last_shopify_check_at_display;
+    }
+
+    function formatBreakdown(result) {
+        if (!result || typeof result !== 'object') {
+            return '';
+        }
+
+        const parts = [
+            'Active products: ' + (result.active_products ?? '—'),
+            'Active SKUs: ' + (result.active_skus ?? result.shopify_skus ?? '—'),
+            'Inventory rows in Shopify: ' + (result.matched ?? '—')
+                + ' (' + (result.matched_unique_skus ?? '—') + ' unique SKUs)',
+            'Inventory rows not in Shopify: ' + (result.missing ?? '—'),
+            'Shopify SKUs not in inventory: ' + (result.shopify_skus_not_in_inventory ?? '—'),
+            'SKU match: case-insensitive',
+        ];
+
+        const sample = Array.isArray(result.shopify_skus_not_in_inventory_sample)
+            ? result.shopify_skus_not_in_inventory_sample
+            : [];
+
+        if (sample.length > 0) {
+            parts.push('Examples not in inventory: ' + sample.slice(0, 10).join(', ')
+                + (sample.length > 10 ? '…' : ''));
+        }
+
+        return parts.join('<br>');
+    }
+
+    function setProgress(status) {
+        if (!panel || !status) {
+            return;
+        }
+
+        panel.classList.remove('d-none');
+        const percent = Math.max(0, Math.min(100, Number(status.progress_percent || 0)));
+
+        if (progressBar) {
+            progressBar.style.width = percent + '%';
+            progressBar.setAttribute('aria-valuenow', String(percent));
+        }
+        if (progressLabel) {
+            progressLabel.textContent = percent + '%';
+        }
+        if (statusBadge) {
+            statusBadge.textContent = status.status || 'running';
+            statusBadge.className = 'badge text-bg-' + (status.status === 'failed' ? 'danger' : 'success');
+        }
+        if (statusMessage) {
+            statusMessage.textContent = status.progress_message || status.message || '';
+        }
+        if (statusCounts) {
+            const result = status.result || {};
+            const bits = [];
+            if (result.active_products != null) bits.push('Products ' + result.active_products);
+            if (result.active_skus != null || result.shopify_skus != null) {
+                bits.push('SKUs ' + (result.active_skus ?? result.shopify_skus));
+            }
+            if (result.matched != null) bits.push('Matched rows ' + result.matched);
+            if (result.missing != null) bits.push('Not in Shopify ' + result.missing);
+            statusCounts.textContent = bits.join(' · ');
+        }
+
+        setShopifyMatchControlsDisabled(!!status.is_active);
+    }
+
+    function cleanShopifyMatchJobFromUrl() {
+        try {
+            const url = new URL(window.location.href);
+            if (!url.searchParams.has('shopify_match_job')) {
+                return;
+            }
+            url.searchParams.delete('shopify_match_job');
+            const next = url.pathname + (url.search ? url.search : '') + url.hash;
+            window.history.replaceState({}, '', next);
+        } catch (e) {
+            // ignore
+        }
+    }
+
+    function completeStorageKey(jobId) {
+        return jobId ? 'inventory-shopify-match-complete-' + jobId : null;
+    }
+
+    function showComplete(status) {
+        if (panel) panel.classList.add('d-none');
+        setShopifyMatchControlsDisabled(false);
+        updateLastShopifyDisplay(status);
+        cleanShopifyMatchJobFromUrl();
+
+        const storageKey = completeStorageKey(status.job_id);
+        if (storageKey && sessionStorage.getItem(storageKey) === '1') {
+            return;
+        }
+
+        if (!completePanel) {
+            return;
+        }
+
+        const ok = status.status === 'completed';
+        completePanel.classList.remove('d-none', 'alert-success', 'alert-danger');
+        completePanel.classList.add(ok ? 'alert-success' : 'alert-danger');
+
+        if (completeTitle) {
+            completeTitle.textContent = ok ? 'Shopify match finished.' : 'Shopify match failed.';
+        }
+        if (completeMessage) {
+            completeMessage.innerHTML = ok
+                ? formatBreakdown(status.result || {})
+                : (status.message || status.progress_message || 'Match failed.');
+        }
+
+        if (storageKey) {
+            sessionStorage.setItem(storageKey, '1');
+        }
+    }
+
+    function poll() {
+        if (!shopifyMatchStatusUrl) {
+            return;
+        }
+
+        const url = new URL(shopifyMatchStatusUrl, window.location.origin);
+        if (activeJobId) {
+            url.searchParams.set('job_id', String(activeJobId));
+        }
+
+        fetch(url.toString(), { headers: { 'Accept': 'application/json' } })
+            .then(function (response) { return response.json(); })
+            .then(function (status) {
+                if (!status || status.status === 'none') {
+                    return;
+                }
+
+                if (status.job_id) {
+                    activeJobId = status.job_id;
+                }
+
+                if (status.is_active) {
+                    setProgress(status);
+                    return;
+                }
+
+                clearInterval(pollTimer);
+                showComplete(status);
+            })
+            .catch(function () {
+                clearInterval(pollTimer);
+                setShopifyMatchControlsDisabled(false);
+            });
+    }
+
+    const initialActive = !!(shopifyMatchInitialStatus && shopifyMatchInitialStatus.is_active);
+    const initialCompleted = !!(
+        shopifyMatchInitialStatus
+        && !shopifyMatchInitialStatus.is_active
+        && (shopifyMatchInitialStatus.status === 'completed' || shopifyMatchInitialStatus.status === 'failed')
+    );
+
+    if (initialActive) {
+        setProgress(shopifyMatchInitialStatus);
+        poll();
+        pollTimer = setInterval(poll, 1500);
+    } else if (shopifyMatchJobIdFromUrl > 0 && !initialCompleted) {
+        // Job id in URL but status not loaded yet — poll until done.
+        if (panel) {
+            panel.classList.remove('d-none');
+            if (progressLabel) progressLabel.textContent = 'Preparing...';
+            if (statusCounts) statusCounts.textContent = 'Starting Shopify match...';
+            setShopifyMatchControlsDisabled(true);
+        }
+        poll();
+        pollTimer = setInterval(poll, 1500);
+    } else if (initialCompleted) {
+        // Already finished: show summary once, strip job id from URL, no reload loop.
+        cleanShopifyMatchJobFromUrl();
+        const key = completeStorageKey(shopifyMatchInitialStatus.job_id);
+        if (!key || sessionStorage.getItem(key) !== '1') {
+            showComplete(shopifyMatchInitialStatus);
+        }
+    }
+})();
+</script>
+
+<script>
+(function () {
+    const panel = document.getElementById('shopify-qty-sync-status-panel');
+    const completePanel = document.getElementById('shopify-qty-sync-complete-panel');
+    const progressBar = document.getElementById('shopify-qty-sync-progress-bar');
+    const progressLabel = document.getElementById('shopify-qty-sync-progress-label');
+    const statusBadge = document.getElementById('shopify-qty-sync-status-badge');
+    const statusCounts = document.getElementById('shopify-qty-sync-status-counts');
+    const statusMessage = document.getElementById('shopify-qty-sync-status-message');
+    const completeMessage = document.getElementById('shopify-qty-sync-complete-message');
+    const completeTitle = document.getElementById('shopify-qty-sync-complete-title');
+    const shopifyQtySyncBtn = document.getElementById('shopify-qty-sync-btn');
+    const shopifyQtySyncSubmit = document.getElementById('shopify-qty-sync-submit');
+    let pollTimer = null;
+    let activeJobId = shopifyQtySyncJobIdFromUrl > 0
+        ? shopifyQtySyncJobIdFromUrl
+        : (shopifyQtySyncInitialStatus?.job_id ?? null);
+
+    function setShopifyQtySyncControlsDisabled(disabled) {
+        if (shopifyQtySyncBtn) shopifyQtySyncBtn.disabled = disabled;
+        if (shopifyQtySyncSubmit) shopifyQtySyncSubmit.disabled = disabled;
+    }
+
+    function updateLastShopifyQtyDisplay(status) {
+        const element = document.getElementById('last-shopify-qty-sync-at');
+        if (!element || !status?.last_shopify_qty_sync_at_display) {
+            return;
+        }
+        element.textContent = status.last_shopify_qty_sync_at_display;
+    }
+
+    function formatBreakdown(result) {
+        if (!result || typeof result !== 'object') {
+            return '';
+        }
+
+        return [
+            'Matched SKUs: ' + (result.candidates ?? result.unique_skus ?? '—'),
+            'Updated: ' + (result.updated ?? '—'),
+            'Unchanged: ' + (result.unchanged ?? '—'),
+            'Skipped (no LV qty): ' + (result.skipped_null_lv ?? '—'),
+            'Failed: ' + (result.failed ?? '—'),
+        ].join('<br>');
+    }
+
+    function setProgress(status) {
+        if (!panel || !status) {
+            return;
+        }
+
+        panel.classList.remove('d-none');
+        const percent = Math.max(0, Math.min(100, Number(status.progress_percent || 0)));
+
+        if (progressBar) {
+            progressBar.style.width = percent + '%';
+            progressBar.setAttribute('aria-valuenow', String(percent));
+        }
+        if (progressLabel) {
+            progressLabel.textContent = percent + '%';
+        }
+        if (statusBadge) {
+            statusBadge.textContent = status.status || 'running';
+            statusBadge.className = 'badge text-bg-' + (status.status === 'failed' ? 'danger' : 'info');
+        }
+        if (statusMessage) {
+            statusMessage.textContent = status.progress_message || status.message || '';
+        }
+        if (statusCounts) {
+            const result = status.result || {};
+            const bits = [];
+            if (result.candidates != null || result.unique_skus != null) {
+                bits.push('SKUs ' + (result.candidates ?? result.unique_skus));
+            }
+            if (result.updated != null) bits.push('Updated ' + result.updated);
+            if (result.unchanged != null) bits.push('Unchanged ' + result.unchanged);
+            if (result.failed != null) bits.push('Failed ' + result.failed);
+            statusCounts.textContent = bits.join(' · ');
+        }
+
+        setShopifyQtySyncControlsDisabled(!!status.is_active);
+    }
+
+    function cleanShopifyQtySyncJobFromUrl() {
+        try {
+            const url = new URL(window.location.href);
+            if (!url.searchParams.has('shopify_qty_sync_job')) {
+                return;
+            }
+            url.searchParams.delete('shopify_qty_sync_job');
+            const next = url.pathname + (url.search ? url.search : '') + url.hash;
+            window.history.replaceState({}, '', next);
+        } catch (e) {
+            // ignore
+        }
+    }
+
+    function completeStorageKey(jobId) {
+        return jobId ? 'inventory-shopify-qty-sync-complete-' + jobId : null;
+    }
+
+    function showComplete(status) {
+        if (panel) panel.classList.add('d-none');
+        setShopifyQtySyncControlsDisabled(false);
+        updateLastShopifyQtyDisplay(status);
+        cleanShopifyQtySyncJobFromUrl();
+
+        const storageKey = completeStorageKey(status.job_id);
+        if (storageKey && sessionStorage.getItem(storageKey) === '1') {
+            return;
+        }
+
+        if (!completePanel) {
+            return;
+        }
+
+        const ok = status.status === 'completed';
+        completePanel.classList.remove('d-none', 'alert-success', 'alert-danger', 'alert-info');
+        completePanel.classList.add(ok ? 'alert-success' : 'alert-danger');
+
+        if (completeTitle) {
+            completeTitle.textContent = ok ? 'Shopify qty sync finished.' : 'Shopify qty sync failed.';
+        }
+        if (completeMessage) {
+            completeMessage.innerHTML = ok
+                ? formatBreakdown(status.result || {})
+                : (status.message || status.progress_message || 'Qty sync failed.');
+        }
+
+        if (storageKey) {
+            sessionStorage.setItem(storageKey, '1');
+        }
+    }
+
+    function poll() {
+        if (!shopifyQtySyncStatusUrl) {
+            return;
+        }
+
+        const url = new URL(shopifyQtySyncStatusUrl, window.location.origin);
+        if (activeJobId) {
+            url.searchParams.set('job_id', String(activeJobId));
+        }
+
+        fetch(url.toString(), { headers: { 'Accept': 'application/json' } })
+            .then(function (response) { return response.json(); })
+            .then(function (status) {
+                if (!status || status.status === 'none') {
+                    return;
+                }
+
+                if (status.job_id) {
+                    activeJobId = status.job_id;
+                }
+
+                if (status.is_active) {
+                    setProgress(status);
+                    return;
+                }
+
+                clearInterval(pollTimer);
+                showComplete(status);
+            })
+            .catch(function () {
+                clearInterval(pollTimer);
+                setShopifyQtySyncControlsDisabled(false);
+            });
+    }
+
+    const initialActive = !!(shopifyQtySyncInitialStatus && shopifyQtySyncInitialStatus.is_active);
+    const initialCompleted = !!(
+        shopifyQtySyncInitialStatus
+        && !shopifyQtySyncInitialStatus.is_active
+        && (shopifyQtySyncInitialStatus.status === 'completed' || shopifyQtySyncInitialStatus.status === 'failed')
+    );
+
+    if (initialActive) {
+        setProgress(shopifyQtySyncInitialStatus);
+        poll();
+        pollTimer = setInterval(poll, 1500);
+    } else if (shopifyQtySyncJobIdFromUrl > 0 && !initialCompleted) {
+        if (panel) {
+            panel.classList.remove('d-none');
+            if (progressLabel) progressLabel.textContent = 'Preparing...';
+            if (statusCounts) statusCounts.textContent = 'Starting Shopify qty sync...';
+            setShopifyQtySyncControlsDisabled(true);
+        }
+        poll();
+        pollTimer = setInterval(poll, 1500);
+    } else if (initialCompleted) {
+        cleanShopifyQtySyncJobFromUrl();
+        const key = completeStorageKey(shopifyQtySyncInitialStatus.job_id);
+        if (!key || sessionStorage.getItem(key) !== '1') {
+            showComplete(shopifyQtySyncInitialStatus);
         }
     }
 })();

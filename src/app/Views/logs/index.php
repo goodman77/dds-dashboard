@@ -16,10 +16,68 @@
 <section class="content">
     <div class="container-fluid">
 
+        <?php if (session('success')) : ?>
+            <div class="alert alert-success"><?= esc(session('success')) ?></div>
+        <?php endif ?>
+        <?php if (session('error')) : ?>
+            <div class="alert alert-danger"><?= esc(session('error')) ?></div>
+        <?php endif ?>
+
+        <style>
+            .log-summary-chips {
+                display: flex;
+                flex-wrap: wrap;
+                gap: 0.35rem;
+                margin-top: 0.25rem;
+            }
+            .log-summary-chips .badge {
+                font-weight: 600;
+                font-size: 0.78rem;
+            }
+            .log-scope {
+                font-size: 0.85rem;
+                color: var(--bs-secondary-color, #6c757d);
+            }
+            .log-summary-text {
+                font-size: 0.9rem;
+            }
+            .log-detail-panel {
+                background: var(--bs-tertiary-bg, #f8f9fa);
+                border-top: 1px solid rgba(0, 0, 0, 0.06);
+            }
+            .log-detail-panel dl {
+                display: grid;
+                grid-template-columns: minmax(90px, 140px) 1fr;
+                gap: 0.35rem 0.75rem;
+                margin: 0;
+            }
+            .log-detail-panel dt {
+                font-weight: 600;
+                color: #495057;
+            }
+            .log-detail-panel dd {
+                margin: 0;
+                word-break: break-word;
+            }
+            .log-detail-errors {
+                margin: 0.75rem 0 0;
+                padding-left: 1.1rem;
+            }
+            .log-row-failed {
+                background-color: rgba(220, 53, 69, 0.05);
+            }
+            .log-actions {
+                display: flex;
+                flex-wrap: wrap;
+                gap: 0.35rem;
+                justify-content: flex-end;
+            }
+        </style>
+
         <div class="card">
             <div class="card-header">
                 <form method="get" action="<?= site_url('logs') ?>" class="row g-2 align-items-end">
-                    <div class="col-md-4">
+                    <div class="col-md-3">
                         <label for="action" class="form-label small text-muted mb-1">Action type</label>
                         <select name="action" id="action" class="form-select">
                             <option value="">All actions</option>
@@ -30,7 +88,18 @@
                             <?php endforeach ?>
                         </select>
                     </div>
-                    <div class="col-md-4">
+                    <div class="col-md-3">
+                        <label for="status" class="form-label small text-muted mb-1">Status</label>
+                        <select name="status" id="status" class="form-select">
+                            <option value="">All statuses</option>
+                            <?php foreach ($statusOptions as $option) : ?>
+                                <option value="<?= esc($option) ?>" <?= $statusFilter === $option ? 'selected' : '' ?>>
+                                    <?= esc(ucfirst($option)) ?>
+                                </option>
+                            <?php endforeach ?>
+                        </select>
+                    </div>
+                    <div class="col-md-2">
                         <label for="per_page" class="form-label small text-muted mb-1">Per page</label>
                         <select name="per_page" id="per_page" class="form-select">
                             <?php foreach ($perPageOptions as $option) : ?>
@@ -44,7 +113,7 @@
                         <button type="submit" class="btn btn-outline-primary">
                             <i class="bi bi-funnel"></i> Filter
                         </button>
-                        <?php if ($actionFilter !== '' || $perPage !== $defaultPerPage) : ?>
+                        <?php if ($actionFilter !== '' || $statusFilter !== '' || $perPage !== $defaultPerPage) : ?>
                             <a href="<?= site_url('logs') ?>" class="btn btn-outline-secondary">Clear</a>
                         <?php endif ?>
                     </div>
@@ -60,15 +129,15 @@
                 <?php endif ?>
 
                 <div class="table-responsive">
-                    <table class="table table-striped table-hover mb-0">
+                    <table class="table table-striped table-hover mb-0 align-middle">
                         <thead>
                             <tr>
-                                <th style="width: 170px;">Started (Pacific)</th>
-                                <th style="width: 170px;">Ended (Pacific)</th>
-                                <th style="width: 160px;">Action</th>
-                                <th style="width: 110px;">Status</th>
-                                <th>Message</th>
-                                <th style="width: 130px;">Actions</th>
+                                <th style="width: 160px;">Started (Pacific)</th>
+                                <th style="width: 160px;">Ended (Pacific)</th>
+                                <th style="width: 150px;">Action</th>
+                                <th style="width: 100px;">Status</th>
+                                <th>Summary</th>
+                                <th style="width: 180px;" class="text-end">Actions</th>
                             </tr>
                         </thead>
                         <tbody>
@@ -119,40 +188,136 @@
                                         'inventory_shipstation_check' => 'Force Stop Check',
                                         default            => 'Force Stop',
                                     };
+                                    $presentation = is_array($entry['presentation'] ?? null) ? $entry['presentation'] : [];
+                                    $chips = is_array($presentation['chips'] ?? null) ? $presentation['chips'] : [];
+                                    $summaryText = (string) ($presentation['summary_text'] ?? $entry['message'] ?? '');
+                                    $detailMessage = (string) ($presentation['detail_message'] ?? $entry['message'] ?? '');
+                                    $errors = is_array($presentation['errors'] ?? null) ? $presentation['errors'] : [];
+                                    $meta = is_array($presentation['meta'] ?? null) ? $presentation['meta'] : [];
+                                    $hasDetails = ! empty($presentation['has_details']);
+                                    $detailId = 'log-detail-' . (int) ($entry['id'] ?? 0);
                                     ?>
                                     <tr
                                         data-log-id="<?= esc((string) ($entry['id'] ?? '')) ?>"
+                                        class="<?= $status === 'failed' ? 'log-row-failed' : '' ?>"
                                         <?= ! empty($entry['is_active']) ? 'data-log-active="1"' : '' ?>
                                     >
                                         <td class="small text-nowrap"><?= esc($displayStarted) ?></td>
                                         <td class="small text-nowrap"><?= esc($displayEnded) ?></td>
-                                        <td><?= esc($actionLabels[$entry['action']] ?? ucwords(str_replace('_', ' ', $entry['action']))) ?></td>
+                                        <td>
+                                            <strong><?= esc($actionLabels[$entry['action']] ?? ucwords(str_replace('_', ' ', (string) ($entry['action'] ?? '')))) ?></strong>
+                                        </td>
                                         <td>
                                             <span class="badge text-bg-<?= esc($statusClass) ?> log-status-badge"><?= esc(ucfirst($status)) ?></span>
                                         </td>
-                                        <td class="log-message"><?= esc($entry['message']) ?></td>
-                                        <td class="text-nowrap">
-                                            <?php if ($showCancelControl) : ?>
-                                                <button
-                                                    type="button"
-                                                    class="btn btn-outline-danger btn-sm log-cancel-btn"
-                                                    data-action="<?= esc((string) ($entry['action'] ?? '')) ?>"
-                                                    data-job-id="<?= esc((string) ($entry['job_id'] ?? '')) ?>"
-                                                    data-cancel-label="<?= esc($cancelLabel) ?>"
-                                                    data-force-label="<?= esc($forceStopLabel) ?>"
-                                                    data-force-stop="<?= $cancelRequested ? '1' : '0' ?>"
-                                                >
-                                                    <?php if ($cancelRequested) : ?>
-                                                        <i class="bi bi-x-octagon"></i> <?= esc($forceStopLabel) ?>
-                                                    <?php else : ?>
-                                                        <i class="bi bi-x-circle"></i> <?= esc($cancelLabel) ?>
-                                                    <?php endif ?>
-                                                </button>
-                                            <?php else : ?>
-                                                <span class="text-muted small">—</span>
+                                        <td class="log-message">
+                                            <?php if ($summaryText !== '') : ?>
+                                                <div class="log-summary-text <?= $chips !== [] ? 'log-scope' : '' ?>"><?= esc($summaryText) ?></div>
+                                            <?php endif ?>
+                                            <?php if ($chips !== []) : ?>
+                                                <div class="log-summary-chips">
+                                                    <?php foreach ($chips as $chip) : ?>
+                                                        <span class="badge text-bg-<?= esc((string) ($chip['tone'] ?? 'secondary')) ?>">
+                                                            <?= esc((string) ($chip['label'] ?? '')) ?>:
+                                                            <?= esc((string) ($chip['value'] ?? '')) ?>
+                                                        </span>
+                                                    <?php endforeach ?>
+                                                </div>
+                                            <?php elseif ($summaryText === '') : ?>
+                                                <span class="text-muted">—</span>
                                             <?php endif ?>
                                         </td>
+                                        <td class="text-nowrap">
+                                            <div class="log-actions">
+                                                <?php if (! empty($entry['csv_report_url'])) : ?>
+                                                    <a
+                                                        href="<?= esc($entry['csv_report_url']) ?>"
+                                                        class="btn btn-outline-success btn-sm"
+                                                        title="Download CSV report"
+                                                    >
+                                                        <i class="bi bi-download"></i> CSV
+                                                    </a>
+                                                <?php endif ?>
+                                                <?php if ($hasDetails) : ?>
+                                                    <button
+                                                        type="button"
+                                                        class="btn btn-outline-secondary btn-sm"
+                                                        data-bs-toggle="collapse"
+                                                        data-bs-target="#<?= esc($detailId) ?>"
+                                                        aria-expanded="false"
+                                                        aria-controls="<?= esc($detailId) ?>"
+                                                    >
+                                                        <i class="bi bi-chevron-down"></i> Details
+                                                    </button>
+                                                <?php endif ?>
+                                                <?php if ($showCancelControl) : ?>
+                                                    <button
+                                                        type="button"
+                                                        class="btn btn-outline-danger btn-sm log-cancel-btn"
+                                                        data-action="<?= esc((string) ($entry['action'] ?? '')) ?>"
+                                                        data-job-id="<?= esc((string) ($entry['job_id'] ?? '')) ?>"
+                                                        data-cancel-label="<?= esc($cancelLabel) ?>"
+                                                        data-force-label="<?= esc($forceStopLabel) ?>"
+                                                        data-force-stop="<?= $cancelRequested ? '1' : '0' ?>"
+                                                    >
+                                                        <?php if ($cancelRequested) : ?>
+                                                            <i class="bi bi-x-octagon"></i> <?= esc($forceStopLabel) ?>
+                                                        <?php else : ?>
+                                                            <i class="bi bi-x-circle"></i> <?= esc($cancelLabel) ?>
+                                                        <?php endif ?>
+                                                    </button>
+                                                <?php endif ?>
+                                                <?php if (empty($entry['csv_report_url']) && ! $hasDetails && ! $showCancelControl) : ?>
+                                                    <span class="text-muted small">—</span>
+                                                <?php endif ?>
+                                            </div>
+                                        </td>
                                     </tr>
+                                    <?php if ($hasDetails) : ?>
+                                        <tr class="log-detail-row">
+                                            <td colspan="6" class="p-0 border-0">
+                                                <div class="collapse log-detail-panel" id="<?= esc($detailId) ?>">
+                                                    <div class="p-3">
+                                                        <?php if ($detailMessage !== '') : ?>
+                                                            <div class="mb-2">
+                                                                <div class="small text-muted mb-1">Full message</div>
+                                                                <div><?= esc($detailMessage) ?></div>
+                                                            </div>
+                                                        <?php endif ?>
+
+                                                        <?php if ($meta !== []) : ?>
+                                                            <dl class="mb-0">
+                                                                <?php foreach ($meta as $item) : ?>
+                                                                    <dt><?= esc((string) ($item['label'] ?? '')) ?></dt>
+                                                                    <dd><?= esc((string) ($item['value'] ?? '')) ?></dd>
+                                                                <?php endforeach ?>
+                                                            </dl>
+                                                        <?php endif ?>
+
+                                                        <?php if ($errors !== []) : ?>
+                                                            <div class="small text-muted mt-3 mb-1">Errors / warnings</div>
+                                                            <ul class="log-detail-errors text-danger">
+                                                                <?php foreach (array_slice($errors, 0, 20) as $error) : ?>
+                                                                    <li><?= esc((string) $error) ?></li>
+                                                                <?php endforeach ?>
+                                                                <?php if (count($errors) > 20) : ?>
+                                                                    <li class="text-muted">…and <?= esc((string) (count($errors) - 20)) ?> more</li>
+                                                                <?php endif ?>
+                                                            </ul>
+                                                        <?php endif ?>
+
+                                                        <?php if (! empty($entry['csv_report_url'])) : ?>
+                                                            <div class="mt-3">
+                                                                <a href="<?= esc($entry['csv_report_url']) ?>" class="btn btn-sm btn-success">
+                                                                    <i class="bi bi-download"></i> Download CSV report
+                                                                </a>
+                                                            </div>
+                                                        <?php endif ?>
+                                                    </div>
+                                                </div>
+                                            </td>
+                                        </tr>
+                                    <?php endif ?>
                                 <?php endforeach ?>
                             <?php endif ?>
                         </tbody>

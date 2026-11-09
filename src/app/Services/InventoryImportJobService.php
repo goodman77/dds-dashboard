@@ -35,11 +35,15 @@ class InventoryImportJobService
         string $mode = self::MODE_RECONCILE,
         bool $withNet32 = false,
         bool $withShipStation = false,
+        bool $withShopify = false,
+        bool $withReport = false,
     ): array {
         $sheetName = $this->normalizeSheetName($sheetName);
         $mode      = $this->normalizeMode($mode);
         $withNet32 = $mode === self::MODE_RECONCILE && $withNet32;
+        $withShopify = $mode === self::MODE_RECONCILE && $withNet32 && $withShopify;
         $withShipStation = $mode === self::MODE_RECONCILE && $withShipStation;
+        $withReport = $withReport;
 
         $active = $this->jobs->getActive();
 
@@ -56,10 +60,12 @@ class InventoryImportJobService
             'status'           => 'queued',
             'sheet_name'       => $sheetName,
             'import_mode'      => $mode,
-            'progress_message' => $this->buildStartMessage($sheetName, $mode, $withNet32, $withShipStation),
+            'progress_message' => $this->buildStartMessage($sheetName, $mode, $withNet32, $withShipStation, $withShopify),
             'result'           => [
                 'with_net32'        => $withNet32,
+                'with_shopify'      => $withShopify,
                 'with_shipstation'  => $withShipStation,
+                'with_report'       => $withReport,
                 'pipeline_phase'    => 'queued',
             ],
         ]);
@@ -77,8 +83,8 @@ class InventoryImportJobService
         return [
             'started' => true,
             'message' => $spawned
-                ? $this->buildDispatchMessage($sheetName, $mode, true, $withNet32, $withShipStation)
-                : $this->buildDispatchMessage($sheetName, $mode, false, $withNet32, $withShipStation),
+                ? $this->buildDispatchMessage($sheetName, $mode, true, $withNet32, $withShipStation, $withShopify)
+                : $this->buildDispatchMessage($sheetName, $mode, false, $withNet32, $withShipStation, $withShopify),
             'job_id'  => $jobId,
         ];
     }
@@ -198,6 +204,7 @@ class InventoryImportJobService
                 && (
                     ! empty($jobMeta['reconcile_completed'])
                     || ! empty($jobMeta['with_net32'])
+                    || ! empty($jobMeta['with_shopify'])
                     || ! empty($jobMeta['with_shipstation'])
                 )
             ) {
@@ -265,7 +272,12 @@ class InventoryImportJobService
         $mode      = $this->normalizeMode((string) ($job['import_mode'] ?? self::MODE_RECONCILE));
         $jobMeta   = $this->decodeJsonField($job['result'] ?? null) ?? [];
         $withNet32 = ! empty($jobMeta['with_net32']);
+        // New jobs set with_shopify explicitly; older Net32 jobs implied Shopify qty after Net32.
+        $withShopify = array_key_exists('with_shopify', $jobMeta)
+            ? ! empty($jobMeta['with_shopify'])
+            : $withNet32;
         $withShipStation = ! empty($jobMeta['with_shipstation']);
+        $withReport = ! empty($jobMeta['with_report']);
         $isResume  = (string) ($job['status'] ?? '') === 'running';
 
         $statusUpdate = [
@@ -318,6 +330,7 @@ class InventoryImportJobService
                     false,
                     false,
                     $jobId,
+                    $withReport,
                 );
             } else {
                 $result = $this->import->importFromGoogleSheets(
@@ -369,7 +382,9 @@ class InventoryImportJobService
                 'scanned'          => $finalTotal,
                 'import_mode'      => $mode,
                 'with_net32'       => $withNet32,
+                'with_shopify'     => $withShopify,
                 'with_shipstation' => $withShipStation,
+                'with_report'      => $withReport,
                 'pipeline_phase'   => $mode === self::MODE_RECONCILE ? 'reconcile' : 'import',
                 'reconcile_completed' => true,
             ]);
@@ -385,7 +400,7 @@ class InventoryImportJobService
                 $this->updateJobLog(
                     $logId,
                     'running',
-                    $this->buildPostReconcileMessage($sheetName, $withNet32, $withShipStation),
+                    $this->buildPostReconcileMessage($sheetName, $withNet32, $withShipStation, $withShopify),
                     [
                         'job_id'      => $jobId,
                         'sheet_name'  => $sheetName,
@@ -400,7 +415,7 @@ class InventoryImportJobService
 
             if ($mode === self::MODE_RECONCILE && $status !== 'failed') {
                 if ($withNet32 && ! $this->isCancelRequested($jobId) && empty($jobMeta['net32_completed'])) {
-                    $combinedResult['net32'] = $this->runNet32PipelinePhase($jobId, $sheetName);
+                    $combinedResult['net32'] = $this->runNet32PipelinePhase($jobId, $sheetName, $withReport);
                     $combinedResult['net32_completed'] = empty($combinedResult['net32']['cancelled']);
                 } elseif (! empty($jobMeta['net32'])) {
                     $combinedResult['net32'] = is_array($jobMeta['net32']) ? $jobMeta['net32'] : (array) $jobMeta['net32'];
@@ -433,12 +448,35 @@ class InventoryImportJobService
                 }
 
                 if (
+                    $withShopify
+                    && (! $withNet32 || ! empty($combinedResult['net32_completed']))
+                    && ! $this->isCancelRequested($jobId)
+                    && empty($jobMeta['shopify_qty_completed'])
+                ) {
+                    $combinedResult['shopify_qty'] = $this->runShopifyQtyPipelinePhase($jobId, $sheetName, $withReport);
+                    $combinedResult['shopify_qty_completed'] = empty($combinedResult['shopify_qty']['cancelled']);
+
+                    $this->jobs->update($jobId, [
+                        'result' => array_merge(
+                            $this->decodeJsonField($this->jobs->find($jobId)['result'] ?? null) ?? [],
+                            $combinedResult,
+                        ),
+                    ]);
+                } elseif (! empty($jobMeta['shopify_qty'])) {
+                    $combinedResult['shopify_qty'] = is_array($jobMeta['shopify_qty'])
+                        ? $jobMeta['shopify_qty']
+                        : (array) $jobMeta['shopify_qty'];
+                    $combinedResult['shopify_qty_completed'] = ! empty($jobMeta['shopify_qty_completed']);
+                }
+
+                if (
                     $withShipStation
                     && ! $this->isCancelRequested($jobId)
                     && empty($jobMeta['shipstation_completed'])
                     && (! $withNet32 || ! empty($combinedResult['net32_completed']))
+                    && (! $withShopify || ! empty($combinedResult['shopify_qty_completed']))
                 ) {
-                    $combinedResult['shipstation'] = $this->runShipStationPipelinePhase($jobId, $sheetName);
+                    $combinedResult['shipstation'] = $this->runShipStationPipelinePhase($jobId, $sheetName, $withReport);
                     $combinedResult['shipstation_completed'] = empty($combinedResult['shipstation']['cancelled']);
 
                     if (! empty($combinedResult['shipstation']['cancelled'])) {
@@ -474,6 +512,10 @@ class InventoryImportJobService
                 $allErrors = array_merge($allErrors, $combinedResult['shipstation']['errors']);
             }
 
+            if (! empty($combinedResult['shopify_qty']['errors'])) {
+                $allErrors = array_merge($allErrors, $combinedResult['shopify_qty']['errors']);
+            }
+
             $combinedResult['errors'] = $allErrors;
 
             if (
@@ -481,6 +523,7 @@ class InventoryImportJobService
                 && (
                     (! empty($combinedResult['net32']['errors']))
                     || (! empty($combinedResult['shipstation']['errors']))
+                    || (! empty($combinedResult['shopify_qty']['errors']) && (int) ($combinedResult['shopify_qty']['updated'] ?? 0) === 0)
                 )
                 && ($combinedResult['scanned'] ?? 0) === 0
             ) {
@@ -490,7 +533,7 @@ class InventoryImportJobService
             $finishMessage = $this->buildFinishMessage($combinedResult, $sheetName, $mode);
             $combinedResult['pipeline_phase'] = 'completed';
 
-            if ($finalTotal > 0 || $withNet32 || $withShipStation) {
+            if ($finalTotal > 0 || $withNet32 || $withShopify || $withShipStation) {
                 $this->updateProgress(
                     $jobId,
                     $finalTotal,
@@ -602,10 +645,11 @@ class InventoryImportJobService
         string $mode = self::MODE_IMPORT,
         bool $withNet32 = false,
         bool $withShipStation = false,
+        bool $withShopify = false,
     ): string {
         $label = $mode === self::MODE_RECONCILE ? 'Sheet reconcile' : 'Inventory import';
         $scope = service('activityLog')->formatImportSheetLabel($sheetName);
-        $extras = $this->formatPipelineExtras($withNet32, $withShipStation);
+        $extras = $this->formatPipelineExtras($withNet32, $withShipStation, $withShopify);
 
         return sprintf(
             '%s queued (%s)%s.',
@@ -632,10 +676,11 @@ class InventoryImportJobService
         bool $spawned,
         bool $withNet32 = false,
         bool $withShipStation = false,
+        bool $withShopify = false,
     ): string {
         $scope = service('activityLog')->formatImportSheetLabel($sheetName);
         $verb  = $mode === self::MODE_RECONCILE ? 'Reconcile' : 'Import';
-        $extras = $this->formatPipelineExtras($withNet32, $withShipStation);
+        $extras = $this->formatPipelineExtras($withNet32, $withShipStation, $withShopify);
 
         if ($spawned) {
             return sprintf('%s started in the background for %s%s.', $verb, lcfirst($scope), $extras);
@@ -659,6 +704,10 @@ class InventoryImportJobService
             $message .= ' ' . service('activityLog')->buildInventoryQtySyncMessage($result['net32']);
         }
 
+        if (! empty($result['shopify_qty'])) {
+            $message .= ' ' . service('activityLog')->buildInventoryShopifyQtySyncMessage($result['shopify_qty']);
+        }
+
         if (! empty($result['shipstation'])) {
             $message .= ' ' . service('activityLog')->buildInventoryShipStationCheckMessage($result['shipstation']);
         }
@@ -666,9 +715,9 @@ class InventoryImportJobService
         return $message;
     }
 
-    private function formatPipelineExtras(bool $withNet32, bool $withShipStation): string
+    private function formatPipelineExtras(bool $withNet32, bool $withShipStation, bool $withShopify = false): string
     {
-        if (! $withNet32 && ! $withShipStation) {
+        if (! $withNet32 && ! $withShipStation && ! $withShopify) {
             return '';
         }
 
@@ -676,6 +725,10 @@ class InventoryImportJobService
 
         if ($withNet32) {
             $parts[] = 'Net32 quantities';
+        }
+
+        if ($withShopify) {
+            $parts[] = 'Shopify qty';
         }
 
         if ($withShipStation) {
@@ -688,7 +741,7 @@ class InventoryImportJobService
     /**
      * @return array<string, mixed>
      */
-    private function runNet32PipelinePhase(int $jobId, ?string $sheetName): array
+    private function runNet32PipelinePhase(int $jobId, ?string $sheetName, bool $withReport = false): array
     {
         $scopeLabel = service('activityLog')->formatImportSheetLabel($sheetName);
         $this->updatePipelineProgress(
@@ -700,8 +753,8 @@ class InventoryImportJobService
         );
 
         $result = $sheetName === null
-            ? service('inventoryQtySync')->syncAllFromNet32(null, false, null, null, $jobId)
-            : service('inventoryQtySync')->syncSheetFromNet32($sheetName, null, false, null, null, $jobId);
+            ? service('inventoryQtySync')->syncAllFromNet32(null, false, null, null, $jobId, $withReport)
+            : service('inventoryQtySync')->syncSheetFromNet32($sheetName, null, false, null, null, $jobId, $withReport);
 
         $status = ($result['errors'] ?? []) !== [] && ($result['total'] ?? 0) === 0 ? 'failed' : 'completed';
         service('activityLog')->logInventoryQtySyncResult($result, $status);
@@ -712,7 +765,58 @@ class InventoryImportJobService
     /**
      * @return array<string, mixed>
      */
-    private function runShipStationPipelinePhase(int $jobId, ?string $sheetName): array
+    private function runShopifyQtyPipelinePhase(int $jobId, ?string $sheetName, bool $withReport = false): array
+    {
+        $scopeLabel = service('activityLog')->formatImportSheetLabel($sheetName);
+        $this->updatePipelineProgress(
+            $jobId,
+            'shopify_qty',
+            0,
+            0,
+            sprintf('%s: Syncing Shopify quantities from LV...', $scopeLabel),
+        );
+
+        try {
+            $result = service('inventoryShopifyQtySync')->syncAll(
+                false,
+                function (int $percent, string $message, array $counts) use ($jobId): void {
+                    $this->updatePipelineProgress(
+                        $jobId,
+                        'shopify_qty',
+                        (int) ($counts['updated'] ?? 0) + (int) ($counts['failed'] ?? 0),
+                        (int) ($counts['candidates'] ?? $counts['unique_skus'] ?? 0),
+                        $message,
+                        $counts,
+                    );
+                },
+                'pipeline-job-' . $jobId,
+                $withReport,
+            );
+        } catch (\Throwable $exception) {
+            $result = [
+                'candidates'      => 0,
+                'unique_skus'     => 0,
+                'updated'         => 0,
+                'unchanged'       => 0,
+                'skipped_null_lv' => 0,
+                'failed'          => 1,
+                'errors'          => [$exception->getMessage()],
+                'cancelled'       => false,
+            ];
+        }
+
+        $status = ((int) ($result['failed'] ?? 0) > 0 && (int) ($result['updated'] ?? 0) === 0)
+            ? 'failed'
+            : 'completed';
+        service('activityLog')->logInventoryShopifyQtySyncResult($result, $status);
+
+        return $result;
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function runShipStationPipelinePhase(int $jobId, ?string $sheetName, bool $withReport = false): array
     {
         $scopeLabel = service('activityLog')->formatImportSheetLabel($sheetName);
         $this->updatePipelineProgress(
@@ -724,8 +828,8 @@ class InventoryImportJobService
         );
 
         $result = $sheetName === null
-            ? service('inventoryShipStationCheck')->checkAll(null, false, null, $jobId)
-            : service('inventoryShipStationCheck')->checkSheet($sheetName, null, false, null, $jobId);
+            ? service('inventoryShipStationCheck')->checkAll(null, false, null, $jobId, $withReport)
+            : service('inventoryShipStationCheck')->checkSheet($sheetName, null, false, null, $jobId, $withReport);
 
         $status = ($result['errors'] ?? []) !== [] && ($result['total'] ?? 0) === 0 ? 'failed' : 'completed';
         service('activityLog')->logInventoryShipStationCheckResult($result, $status);
@@ -883,6 +987,14 @@ class InventoryImportJobService
             return false;
         }
 
+        $withShopify = array_key_exists('with_shopify', $jobMeta)
+            ? ! empty($jobMeta['with_shopify'])
+            : ! empty($jobMeta['with_net32']);
+
+        if ($withShopify && empty($jobMeta['shopify_qty_completed'])) {
+            return false;
+        }
+
         if (! empty($jobMeta['with_shipstation']) && empty($jobMeta['shipstation_completed'])) {
             return false;
         }
@@ -919,11 +1031,20 @@ class InventoryImportJobService
         ?string $sheetName,
         bool $withNet32,
         bool $withShipStation,
+        bool $withShopify = false,
     ): string {
         $scope = service('activityLog')->formatImportSheetLabel($sheetName);
 
+        if ($withNet32 && $withShopify) {
+            return sprintf('%s: Sheet reconcile finished. Syncing Net32 quantities, then Shopify qty...', $scope);
+        }
+
         if ($withNet32) {
             return sprintf('%s: Sheet reconcile finished. Syncing Net32 quantities...', $scope);
+        }
+
+        if ($withShopify) {
+            return sprintf('%s: Sheet reconcile finished. Syncing Shopify qty...', $scope);
         }
 
         if ($withShipStation) {
@@ -1168,6 +1289,9 @@ class InventoryImportJobService
             'sheet_name'         => $job['sheet_name'] ?? null,
             'import_mode'        => $this->normalizeMode((string) ($job['import_mode'] ?? self::MODE_RECONCILE)),
             'with_net32'         => ! empty($progress['with_net32']),
+            'with_shopify'       => array_key_exists('with_shopify', $progress)
+                ? ! empty($progress['with_shopify'])
+                : ! empty($progress['with_net32']),
             'with_shipstation'   => ! empty($progress['with_shipstation']),
             'pipeline_phase'     => (string) ($progress['pipeline_phase'] ?? ''),
             'progress_message'   => (string) ($job['progress_message'] ?? ''),
@@ -1319,7 +1443,7 @@ class InventoryImportJobService
      */
     private function resolveStaleRunningMinutes(array $jobMeta): int
     {
-        if (! empty($jobMeta['with_net32']) || ! empty($jobMeta['with_shipstation'])) {
+        if (! empty($jobMeta['with_net32']) || ! empty($jobMeta['with_shopify']) || ! empty($jobMeta['with_shipstation'])) {
             return self::STALE_PIPELINE_RUNNING_MINUTES;
         }
 
@@ -1334,7 +1458,19 @@ class InventoryImportJobService
         $scope = service('activityLog')->formatImportSheetLabel($sheetName);
         $phase = (string) ($jobMeta['pipeline_phase'] ?? '');
 
-        if ($phase === 'shipstation' || ! empty($jobMeta['net32_completed'])) {
+        if ($phase === 'shipstation' || ! empty($jobMeta['shopify_qty_completed'])) {
+            return sprintf('%s: Resuming ShipStation location sync...', $scope);
+        }
+
+        if ($phase === 'shopify_qty' || ! empty($jobMeta['net32_completed'])) {
+            $withShopify = array_key_exists('with_shopify', $jobMeta)
+                ? ! empty($jobMeta['with_shopify'])
+                : ! empty($jobMeta['with_net32']);
+
+            if ($withShopify && empty($jobMeta['shopify_qty_completed'])) {
+                return sprintf('%s: Resuming Shopify qty sync...', $scope);
+            }
+
             return sprintf('%s: Resuming ShipStation location sync...', $scope);
         }
 

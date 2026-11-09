@@ -25,6 +25,11 @@ class InventoryReconcileFromSheetsService
 
     private float $lastJobPollAt = 0.0;
 
+    private bool $withReport = false;
+
+    /** @var list<list<string>> */
+    private array $reportRows = [];
+
     public function __construct(
         private readonly GoogleSheetsClient $sheets,
         private readonly InventoryModel $inventory,
@@ -55,9 +60,12 @@ class InventoryReconcileFromSheetsService
         bool $verbose = true,
         bool $logActivity = true,
         ?int $jobId = null,
+        bool $withReport = false,
     ): array {
         $delaySeconds ??= (float) config('Net32')->requestDelaySeconds;
         $this->showProgress = $verbose && is_cli();
+        $this->withReport   = $withReport;
+        $this->reportRows   = [];
         $syncedAt           = date('Y-m-d H:i:s');
         $this->lastJobPollScanned = 0;
         $this->lastJobPollAt      = 0.0;
@@ -260,6 +268,7 @@ class InventoryReconcileFromSheetsService
 
                     if ($addedResult === 'added') {
                         $added++;
+                        $this->appendReconcileReportRow('added', $entry, $sku);
                         $saved = $this->inventory->findByPosition(
                             (string) $entry['sheet_name'],
                             (string) $entry['rack'],
@@ -274,16 +283,33 @@ class InventoryReconcileFromSheetsService
                         ]);
                     } elseif ($addedResult === 'ignored') {
                         $ignored++;
+                        $this->appendReconcileReportRow('skipped_not_in_net32', $entry, $sku, 'New on sheet; not sellable / not in Net32');
                     }
 
                     $forcePoll = true;
                 } else {
+                    // Match key is case-insensitive; sync sheet casing quietly so it
+                    // does not keep counting as an "update" every reconcile.
+                    $sheetSku = trim((string) $entry['sku']);
+                    $dbSku    = trim((string) ($existing['sku'] ?? ''));
+                    $skuCasingDiffers = $sheetSku !== ''
+                        && strcasecmp($dbSku, $sheetSku) === 0
+                        && $dbSku !== $sheetSku;
+
+                    if ($skuCasingDiffers && ! $dryRun) {
+                        $this->inventory->update((int) $existing['id'], ['sku' => $sheetSku]);
+                        $existing['sku'] = $sheetSku;
+                        $inventoryByLocation[$entryKey] = $existing;
+                    }
+
                     $changes = $this->detectLocationChanges($existing, $entry);
 
                     if ($changes === []) {
                         $unchanged++;
+                        $this->appendReconcileReportRow('unchanged', $entry, $sku);
                     } elseif ($dryRun) {
                         $updated++;
+                        $this->appendReconcileReportRow('would_update', $entry, $sku, implode(', ', $changes));
                         $forcePoll = true;
                         $this->progressLine($prefix . 'would update location.', 'yellow');
                     } else {
@@ -291,6 +317,7 @@ class InventoryReconcileFromSheetsService
                             'sheet_name'  => $entry['sheet_name'],
                             'rack'        => $entry['rack'],
                             'bin'         => $entry['bin'],
+                            'sku'         => $sheetSku !== '' ? $sheetSku : $dbSku,
                             'is_main_sku' => ! empty($entry['is_main_sku']) ? 1 : 0,
                         ]);
 
@@ -298,9 +325,11 @@ class InventoryReconcileFromSheetsService
                             'sheet_name'  => $record['sheet_name'],
                             'rack'        => $record['rack'],
                             'bin'         => $record['bin'],
+                            'sku'         => $record['sku'],
                             'is_main_sku' => $record['is_main_sku'],
                         ])) {
                             $updated++;
+                            $this->appendReconcileReportRow('updated', $entry, $sku, implode(', ', $changes));
                             $inventoryByLocation[$entryKey] = $record;
                             $forcePoll = true;
                             service('activityLog')->logInventoryEdit(
@@ -312,6 +341,7 @@ class InventoryReconcileFromSheetsService
                             $this->progressLine($prefix . 'updated location.', 'green');
                         } else {
                             $errors[] = sprintf('Could not update SKU %s.', $sku);
+                            $this->appendReconcileReportRow('error', $entry, $sku, 'Could not update');
                             $forcePoll = true;
                             $this->progressLine($prefix . 'failed to update.', 'red');
                         }
@@ -414,6 +444,7 @@ class InventoryReconcileFromSheetsService
 
                 if ($dryRun) {
                     $removed++;
+                    $this->appendReconcileReportRow('would_remove', $row, $sku, $reason);
                     unset($inventoryByLocation[$locationKey]);
                     $this->progressLine($prefix . 'would remove (' . $reason . ').', 'yellow');
 
@@ -422,16 +453,31 @@ class InventoryReconcileFromSheetsService
 
                 if ($rowId > 0 && $this->inventory->delete($rowId)) {
                     $removed++;
+                    $this->appendReconcileReportRow('removed', $row, $sku, $reason);
                     unset($inventoryByLocation[$locationKey]);
                     $this->progressLine($prefix . 'removed (' . $reason . ').', 'yellow');
                 } elseif ($rowId <= 0) {
                     $removed++;
+                    $this->appendReconcileReportRow('removed', $row, $sku, $reason);
                     unset($inventoryByLocation[$locationKey]);
                 } else {
                     $errors[] = sprintf('Could not remove SKU %s (id %d).', $sku, $rowId);
+                    $this->appendReconcileReportRow('error', $row, $sku, 'Could not remove');
                     $this->progressLine($prefix . 'failed to remove.', 'red');
                 }
             }
+        }
+
+        $report = ['report_file' => null, 'report_filename' => null];
+
+        if ($this->withReport) {
+            $report = (new \App\Libraries\InventoryCsvReportWriter())->write(
+                'sheets-reconcile',
+                'sheets-reconcile',
+                'job-' . ($jobId ?? 'manual') . '-' . date('Ymd-His'),
+                ['status', 'sku', 'sheet_name', 'rack', 'bin', 'notes'],
+                $this->reportRows,
+            );
         }
 
         return $this->finish([
@@ -446,7 +492,29 @@ class InventoryReconcileFromSheetsService
             'errors'            => $errors,
             'discovered_sheets' => $discoveredSheets,
             'sheet_names'       => $this->sheets->getSheetNameOptions(),
+            'with_report'       => $this->withReport,
+            'report_file'       => $report['report_file'],
+            'report_filename'   => $report['report_filename'],
         ], $dryRun, $logActivity);
+    }
+
+    /**
+     * @param array<string, mixed> $row
+     */
+    private function appendReconcileReportRow(string $status, array $row, string $sku, string $notes = ''): void
+    {
+        if (! $this->withReport) {
+            return;
+        }
+
+        $this->reportRows[] = [
+            $status,
+            $sku,
+            (string) ($row['sheet_name'] ?? ''),
+            (string) ($row['rack'] ?? ''),
+            (string) ($row['bin'] ?? ''),
+            $notes,
+        ];
     }
 
     /**
@@ -581,11 +649,12 @@ class InventoryReconcileFromSheetsService
      */
     private function detectLocationChanges(array $existing, array $entry): array
     {
+        // SKU identity is matched case-insensitively; do not treat casing-only
+        // differences as location updates (those are synced separately).
         $record = [
             'sheet_name'  => $entry['sheet_name'],
             'rack'        => $entry['rack'],
             'bin'         => $entry['bin'],
-            'sku'         => $entry['sku'],
             'is_main_sku' => ! empty($entry['is_main_sku']) ? 1 : 0,
             'name'        => $existing['name'] ?? null,
             'description' => $existing['description'] ?? null,
@@ -679,6 +748,23 @@ class InventoryReconcileFromSheetsService
      */
     private function finish(array $result, bool $dryRun, bool $logActivity): array
     {
+        if ($this->withReport && empty($result['report_file']) && $this->reportRows !== []) {
+            $report = (new \App\Libraries\InventoryCsvReportWriter())->write(
+                'sheets-reconcile',
+                'sheets-reconcile',
+                'partial-' . date('Ymd-His'),
+                ['status', 'sku', 'sheet_name', 'rack', 'bin', 'notes'],
+                $this->reportRows,
+            );
+            $result['with_report']     = true;
+            $result['report_file']     = $report['report_file'];
+            $result['report_filename'] = $report['report_filename'];
+        } elseif ($this->withReport) {
+            $result['with_report']     = true;
+            $result['report_file']     ??= null;
+            $result['report_filename'] ??= null;
+        }
+
         if (! $dryRun && $logActivity) {
             service('activityLog')->logInventoryReconcile($result);
         }

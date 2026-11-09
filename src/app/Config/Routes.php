@@ -9,7 +9,6 @@ $routes->get('/', function () {
 });
 
 service('auth')->routes($routes);
-$routes->get('test', 'Home::index');
 
 $routes->group('', ['filter' => 'session'], static function ($routes) {
     $routes->get('dashboard', 'Dashboard::index');
@@ -19,21 +18,30 @@ $routes->group('', ['filter' => 'session'], static function ($routes) {
     $routes->get('inventory/(:num)', 'BinLocations::show/$1');
     $routes->post('inventory/(:num)', 'BinLocations::update/$1');
     $routes->post('inventory/(:num)/check-qty', 'BinLocations::checkQuantity/$1');
+    $routes->post('inventory/(:num)/check-shopify', 'BinLocations::checkShopify/$1');
     $routes->post('inventory/(:num)/update-qty', 'BinLocations::updateQuantity/$1');
+    $routes->post('inventory/(:num)/shopify-override', 'BinLocations::updateShopifyOverride/$1');
     $routes->post('inventory/(:num)/check-shipstation', 'BinLocations::checkShipStationLocation/$1');
     $routes->post('inventory/(:num)/sync-shipstation', 'BinLocations::syncShipStationLocation/$1');
     $routes->post('inventory/(:num)/delete', 'BinLocations::destroy/$1');
     $routes->post('inventory/sync', 'BinLocations::sync');
     $routes->post('inventory/qty-sync', 'BinLocations::qtySync');
     $routes->post('inventory/shipstation-check', 'BinLocations::shipStationCheck');
+    $routes->post('inventory/shopify-match', 'BinLocations::matchShopify');
+    $routes->post('inventory/shopify-qty-sync', 'BinLocations::shopifyQtySync');
     $routes->post('inventory/import/cancel', 'BinLocations::cancelImport');
     $routes->post('inventory/qty-sync/cancel', 'BinLocations::cancelQtySync');
     $routes->post('inventory/shipstation-check/cancel', 'BinLocations::cancelShipStationCheck');
     $routes->get('inventory/import-status', 'BinLocations::importStatus');
     $routes->get('inventory/qty-sync-status', 'BinLocations::qtySyncStatus');
     $routes->get('inventory/shipstation-check-status', 'BinLocations::shipStationCheckStatus');
+    $routes->get('inventory/shopify-match-status', 'BinLocations::shopifyMatchStatus');
+    $routes->get('inventory/shopify-qty-sync-status', 'BinLocations::shopifyQtySyncStatus');
     $routes->get('logs', 'Logs::index');
     $routes->post('logs/cancel-job', 'Logs::cancelJob');
+    $routes->get('logs/(:num)/csv-report', 'Logs::downloadCsvReport/$1');
+    $routes->get('logs/(:num)/shopify-match-report', 'Logs::downloadShopifyMatchReport/$1');
+    $routes->get('logs/(:num)/shopify-qty-sync-report', 'Logs::downloadShopifyQtySyncReport/$1');
     $routes->get('profile', 'Profile::index');
     $routes->post('profile', 'Profile::update');
     $routes->post('profile/password', 'Profile::updatePassword');

@@ -44,6 +44,7 @@ class ShipStationLocationSyncService
         ?callable $onProgress = null,
         ?callable $shouldCancel = null,
         ?callable $onLogLine = null,
+        bool $withReport = false,
     ): array {
         $delaySeconds ??= (float) config('ShipStation')->requestDelaySeconds;
         $total          = count($rows);
@@ -54,6 +55,7 @@ class ShipStationLocationSyncService
         $missing        = 0;
         $emptyLocation  = 0;
         $errors         = [];
+        $reportRows     = [];
 
         $emitProgress = static function () use (
             &$processed,
@@ -113,58 +115,83 @@ class ShipStationLocationSyncService
                 : $sku;
             $linePrefix = sprintf('[%d/%d] %s', $processed, $total, $skuLabel);
 
+            $rowStatus = 'error';
+            $notes     = '';
+
             if (($result['shipstation_exists'] ?? null) === false) {
                 $missing++;
+                $rowStatus = 'missing';
+                $notes     = 'not in ShipStation';
                 $onLogLine?->__invoke($linePrefix . ' — not in ShipStation', 'yellow');
             } elseif (! empty($result['synced'])) {
                 $synced++;
 
                 if (($result['in_configured_warehouse'] ?? true) === false) {
                     $mismatched++;
-                    $onLogLine?->__invoke(sprintf(
-                        '%s — moved to %s (wrong warehouse %s)',
-                        $linePrefix,
+                    $rowStatus = 'moved_wrong_warehouse';
+                    $notes     = sprintf(
+                        'moved to %s (wrong warehouse %s)',
                         (string) ($result['shipstation_location'] ?? $result['expected_location'] ?? ''),
                         (string) ($result['shipstation_warehouse'] ?? 'unknown warehouse'),
-                    ), 'yellow');
+                    );
+                    $onLogLine?->__invoke($linePrefix . ' — ' . $notes, 'yellow');
                 } else {
                     $matched++;
-                    $onLogLine?->__invoke(sprintf(
-                        '%s — moved to %s',
-                        $linePrefix,
+                    $rowStatus = 'moved';
+                    $notes     = sprintf(
+                        'moved to %s',
                         (string) ($result['shipstation_location'] ?? $result['expected_location'] ?? ''),
-                    ), 'green');
+                    );
+                    $onLogLine?->__invoke($linePrefix . ' — ' . $notes, 'green');
                 }
             } elseif ($result['ok'] && ($result['location_matches'] ?? null) === true) {
                 $matched++;
-                $onLogLine?->__invoke(sprintf(
-                    '%s — location match (%s)',
-                    $linePrefix,
-                    (string) ($result['shipstation_location'] ?? ''),
-                ), 'green');
+                $rowStatus = 'match';
+                $notes     = sprintf('location match (%s)', (string) ($result['shipstation_location'] ?? ''));
+                $onLogLine?->__invoke($linePrefix . ' — ' . $notes, 'green');
             } elseif (($result['in_configured_warehouse'] ?? true) === false) {
                 $mismatched++;
-                $onLogLine?->__invoke(sprintf(
-                    '%s — wrong warehouse (%s at %s)',
-                    $linePrefix,
+                $rowStatus = 'wrong_warehouse';
+                $notes     = sprintf(
+                    'wrong warehouse (%s at %s)',
                     (string) ($result['shipstation_warehouse'] ?? 'unknown warehouse'),
                     (string) ($result['shipstation_location'] ?? 'unknown location'),
-                ), 'yellow');
+                );
+                $onLogLine?->__invoke($linePrefix . ' — ' . $notes, 'yellow');
             } elseif ($result['ok'] && ($result['location_matches'] ?? null) === false) {
                 $mismatched++;
-                $onLogLine?->__invoke(sprintf(
-                    '%s — mismatch (ShipStation: %s, expected: %s)',
-                    $linePrefix,
+                $rowStatus = 'mismatch';
+                $notes     = sprintf(
+                    'mismatch (ShipStation: %s, expected: %s)',
                     (string) ($result['shipstation_location'] ?? '—'),
                     (string) ($result['expected_location'] ?? '—'),
-                ), 'yellow');
+                );
+                $onLogLine?->__invoke($linePrefix . ' — ' . $notes, 'yellow');
             } elseif ($result['ok']) {
                 $emptyLocation++;
-                $onLogLine?->__invoke($linePrefix . ' — in ShipStation but location empty', 'yellow');
+                $rowStatus = 'empty_location';
+                $notes     = 'in ShipStation but location empty';
+                $onLogLine?->__invoke($linePrefix . ' — ' . $notes, 'yellow');
             } else {
                 $message  = $result['message'] ?? 'ShipStation sync failed.';
                 $errors[] = sprintf('SKU %s: %s', $sku, $message);
+                $rowStatus = 'error';
+                $notes     = $message;
                 $onLogLine?->__invoke(sprintf('%s — error: %s', $linePrefix, $message), 'red');
+            }
+
+            if ($withReport) {
+                $reportRows[] = [
+                    $rowStatus,
+                    $sku,
+                    (string) ($row['sheet_name'] ?? $scope),
+                    (string) ($row['rack'] ?? ''),
+                    (string) ($row['bin'] ?? ''),
+                    (string) ($result['expected_location'] ?? ''),
+                    (string) ($result['shipstation_location'] ?? ''),
+                    (string) ($result['shipstation_warehouse'] ?? ''),
+                    $notes,
+                ];
             }
 
             $emitProgress();
@@ -174,16 +201,41 @@ class ShipStationLocationSyncService
             }
         }
 
+        $report = ['report_file' => null, 'report_filename' => null];
+
+        if ($withReport) {
+            $report = (new \App\Libraries\InventoryCsvReportWriter())->write(
+                'shipstation-sync',
+                'shipstation-sync',
+                'scope-' . preg_replace('/[^a-zA-Z0-9_-]+/', '-', $scope) . '-' . date('Ymd-His'),
+                [
+                    'status',
+                    'sku',
+                    'sheet_name',
+                    'rack',
+                    'bin',
+                    'expected_location',
+                    'shipstation_location',
+                    'shipstation_warehouse',
+                    'notes',
+                ],
+                $reportRows,
+            );
+        }
+
         return [
-            'sheet_name'     => $scope,
-            'total'          => $total,
-            'processed'      => $processed,
-            'synced'         => $synced,
-            'matched'        => $matched,
-            'mismatched'     => $mismatched,
-            'missing'        => $missing,
-            'empty_location' => $emptyLocation,
-            'errors'         => $errors,
+            'sheet_name'      => $scope,
+            'total'           => $total,
+            'processed'       => $processed,
+            'synced'          => $synced,
+            'matched'         => $matched,
+            'mismatched'      => $mismatched,
+            'missing'         => $missing,
+            'empty_location'  => $emptyLocation,
+            'errors'          => $errors,
+            'with_report'     => $withReport,
+            'report_file'     => $report['report_file'],
+            'report_filename' => $report['report_filename'],
         ];
     }
 

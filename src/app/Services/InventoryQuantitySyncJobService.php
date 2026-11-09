@@ -142,9 +142,9 @@ class InventoryQuantitySyncJobService
      *
      * @return array{queued: bool, spawned: bool, message: string, job_id?: int}
      */
-    public function enqueueForAll(?int $userId = null): array
+    public function enqueueForAll(?int $userId = null, bool $withReport = false): array
     {
-        return $this->enqueueScope(InventoryQuantitySyncService::ALL_SHEETS, $userId);
+        return $this->enqueueScope(InventoryQuantitySyncService::ALL_SHEETS, $userId, $withReport);
     }
 
     /**
@@ -152,7 +152,7 @@ class InventoryQuantitySyncJobService
      *
      * @return array{queued: bool, spawned: bool, message: string, job_id?: int}
      */
-    public function enqueueForSheet(string $sheetName, ?int $userId = null): array
+    public function enqueueForSheet(string $sheetName, ?int $userId = null, bool $withReport = false): array
     {
         $sheetName = trim($sheetName);
 
@@ -160,7 +160,7 @@ class InventoryQuantitySyncJobService
             throw new \InvalidArgumentException('Sheet name is required.');
         }
 
-        return $this->enqueueScope($sheetName, $userId);
+        return $this->enqueueScope($sheetName, $userId, $withReport);
     }
 
     public function run(int $jobId): void
@@ -207,10 +207,20 @@ class InventoryQuantitySyncJobService
             );
         }
 
+        $jobMeta = is_array($job['result'] ?? null) ? $job['result'] : [];
+        if (is_object($job['result'] ?? null)) {
+            $jobMeta = json_decode(json_encode($job['result']), true) ?: [];
+        }
+        if (is_string($job['result'] ?? null)) {
+            $decoded = json_decode((string) $job['result'], true);
+            $jobMeta = is_array($decoded) ? $decoded : [];
+        }
+        $withReport = ! empty($jobMeta['with_report']);
+
         try {
             $result = $isAllSheets
-                ? $this->sync->syncAllFromNet32(null, false, $jobId, $logId)
-                : $this->sync->syncSheetFromNet32($sheetName, null, false, $jobId, $logId);
+                ? $this->sync->syncAllFromNet32(null, false, $jobId, $logId, null, $withReport)
+                : $this->sync->syncSheetFromNet32($sheetName, null, false, $jobId, $logId, null, $withReport);
 
             $this->completeSyncRun($jobId, $logId, $sheetName, $result);
         } catch (\Throwable $exception) {
@@ -686,7 +696,7 @@ class InventoryQuantitySyncJobService
     /**
      * @return array{queued: bool, spawned: bool, message: string, job_id?: int}
      */
-    private function enqueueScope(string $sheetName, ?int $userId): array
+    private function enqueueScope(string $sheetName, ?int $userId, bool $withReport = false): array
     {
         $active = $this->jobs->getActive();
 
@@ -712,6 +722,7 @@ class InventoryQuantitySyncJobService
             'status'           => 'queued',
             'sheet_name'       => $sheetName,
             'progress_message' => $progressMessage,
+            'result'           => ['with_report' => $withReport],
         ]);
 
         $logId = service('activityLog')->logInventoryQtySyncQueued($jobId, $sheetName, $userId);

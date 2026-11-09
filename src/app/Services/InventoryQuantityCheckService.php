@@ -247,14 +247,41 @@ class InventoryQuantityCheckService
             $message .= ' ' . implode(' ', $errors);
         }
 
+        $shopifyQty        = null;
+        $shopifyUpdatedIds = [];
+
+        // Row refresh button: when LV was refreshed from Net32, also push LV → Shopify.
+        if (
+            $foundAny
+            && array_key_exists('qty_lv', $update)
+            && $update['qty_lv'] !== null
+            && ! empty($fresh['shopify_exists'])
+        ) {
+            $shopifyPush = service('inventoryShopifyQtySync')->pushLvFromInventoryRow($fresh);
+
+            if (! ($shopifyPush['ok'] ?? false)) {
+                $message .= ' ' . (string) ($shopifyPush['message'] ?? 'Could not update Shopify qty from LV.');
+            } elseif (empty($shopifyPush['skipped'])) {
+                $message .= ' ' . (string) ($shopifyPush['message'] ?? 'Shopify qty updated from LV.');
+                $shopifyQty = $shopifyPush['shopify_qty'] ?? (int) $update['qty_lv'];
+                $shopifyUpdatedIds = array_values(array_map(
+                    static fn ($value): int => (int) $value,
+                    $shopifyPush['updated_ids'] ?? [$id],
+                ));
+            }
+        }
+
         return [
-            'ok'                => $foundAny,
-            'message'           => $message,
-            'quantity'          => $quantity,
-            'previous_quantity' => $previousQuantity,
-            'qty_lv'            => $this->nullableInt($fresh['qty_lv'] ?? null),
-            'qty_brook'         => $this->nullableInt($fresh['qty_brook'] ?? null),
-            'qty_coral'         => $this->nullableInt($fresh['qty_coral'] ?? null),
+            'ok'                  => $foundAny,
+            'message'             => $message,
+            'id'                  => $id,
+            'quantity'            => $quantity,
+            'previous_quantity'   => $previousQuantity,
+            'qty_lv'              => $this->nullableInt($fresh['qty_lv'] ?? null),
+            'qty_brook'           => $this->nullableInt($fresh['qty_brook'] ?? null),
+            'qty_coral'           => $this->nullableInt($fresh['qty_coral'] ?? null),
+            'shopify_qty'         => $shopifyQty,
+            'shopify_updated_ids' => $shopifyUpdatedIds,
             ...$this->existsPayload($fresh),
         ];
     }

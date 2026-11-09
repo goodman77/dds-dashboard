@@ -41,6 +41,7 @@ class InventoryQuantitySyncService
         ?int $jobId = null,
         ?int $logId = null,
         ?int $pipelineImportJobId = null,
+        bool $withReport = false,
     ): array {
         $sheetName = trim($sheetName);
         $rows      = $this->inventory->findBySheetName($sheetName);
@@ -53,6 +54,7 @@ class InventoryQuantitySyncService
             $jobId,
             $logId,
             $pipelineImportJobId,
+            $withReport,
         );
     }
 
@@ -76,6 +78,7 @@ class InventoryQuantitySyncService
         ?int $jobId = null,
         ?int $logId = null,
         ?int $pipelineImportJobId = null,
+        bool $withReport = false,
     ): array {
         $rows = $this->inventory->findAllForQuantitySync();
 
@@ -87,6 +90,7 @@ class InventoryQuantitySyncService
             $jobId,
             $logId,
             $pipelineImportJobId,
+            $withReport,
         );
     }
 
@@ -112,6 +116,7 @@ class InventoryQuantitySyncService
         ?int $jobId = null,
         ?int $logId = null,
         ?int $pipelineImportJobId = null,
+        bool $withReport = false,
     ): array {
         $this->showProgress = $verbose && is_cli();
         $scopeLabel         = $this->formatScopeLabel($scope);
@@ -123,6 +128,7 @@ class InventoryQuantitySyncService
         $unchanged          = 0;
         $missing            = 0;
         $errors             = [];
+        $reportRows         = [];
         $stores             = config('Net32')->configuredStoreIds();
 
         $delaySeconds = max(0.0, $delaySeconds ?? 0.25);
@@ -180,15 +186,18 @@ class InventoryQuantitySyncService
             foreach ($groupRows as $row) {
                 $result       = $this->quantityCheck->applyStoreLookupToRow($row, $lookup);
                 $sampleResult ??= $result;
+                $rowStatus    = 'unchanged';
 
                 if (($lookup['checked_ok'] ?? false) && ! ($lookup['found_any'] ?? false)) {
                     $groupMissing++;
                     $missing++;
+                    $rowStatus = 'missing';
                 } elseif (! ($lookup['checked_ok'] ?? false) || (
                     ! ($result['ok'] ?? false) && ($lookup['found_any'] ?? false)
                 )) {
                     // API failure, or DB save failure after a successful lookup.
                     $groupErrors++;
+                    $rowStatus = 'error';
                     if ($groupErrors === 1) {
                         $errors[] = sprintf(
                             'SKU %s: %s',
@@ -199,9 +208,27 @@ class InventoryQuantitySyncService
                 } elseif ((int) ($result['quantity'] ?? 0) !== (int) ($result['previous_quantity'] ?? $row['quantity'] ?? 0)) {
                     $groupUpdated++;
                     $updated++;
+                    $rowStatus = 'updated';
                 } else {
                     $groupUnchanged++;
                     $unchanged++;
+                }
+
+                if ($withReport) {
+                    $storesData = is_array($lookup['stores'] ?? null) ? $lookup['stores'] : [];
+                    $reportRows[] = [
+                        $rowStatus,
+                        $sku,
+                        (string) ($row['sheet_name'] ?? $scope),
+                        (string) ($row['rack'] ?? ''),
+                        (string) ($row['bin'] ?? ''),
+                        $this->storeQtyForReport($storesData, 'lv'),
+                        $this->storeQtyForReport($storesData, 'brook'),
+                        $this->storeQtyForReport($storesData, 'coral'),
+                        (string) ((int) ($result['previous_quantity'] ?? $row['quantity'] ?? 0)),
+                        array_key_exists('quantity', $result) ? (string) ((int) $result['quantity']) : '',
+                        (string) ($result['message'] ?? ''),
+                    ];
                 }
             }
 
@@ -277,16 +304,63 @@ class InventoryQuantitySyncService
             }
         }
 
+        $report = ['report_file' => null, 'report_filename' => null];
+
+        if ($withReport) {
+            $report = (new \App\Libraries\InventoryCsvReportWriter())->write(
+                'net32-qty-sync',
+                'net32-qty-sync',
+                'job-' . ($jobId ?? $pipelineImportJobId ?? 'manual') . '-' . date('Ymd-His'),
+                [
+                    'status',
+                    'sku',
+                    'sheet_name',
+                    'rack',
+                    'bin',
+                    'qty_lv',
+                    'qty_brook',
+                    'qty_coral',
+                    'previous_qty',
+                    'new_qty',
+                    'notes',
+                ],
+                $reportRows,
+            );
+        }
+
         return [
-            'sheet_name' => $scope,
-            'total'      => $total,
-            'processed'  => $processed,
-            'updated'    => $updated,
-            'unchanged'  => $unchanged,
-            'missing'    => $missing,
-            'errors'     => $errors,
-            'row_total'  => $rowTotal,
+            'sheet_name'      => $scope,
+            'total'           => $total,
+            'processed'       => $processed,
+            'updated'         => $updated,
+            'unchanged'       => $unchanged,
+            'missing'         => $missing,
+            'errors'          => $errors,
+            'row_total'       => $rowTotal,
+            'with_report'     => $withReport,
+            'report_file'     => $report['report_file'],
+            'report_filename' => $report['report_filename'],
         ];
+    }
+
+    /**
+     * @param array<string, mixed> $storesData
+     */
+    private function storeQtyForReport(array $storesData, string $store): string
+    {
+        $entry = $storesData[$store] ?? null;
+
+        if (! is_array($entry)) {
+            return '';
+        }
+
+        if (empty($entry['found'])) {
+            return '';
+        }
+
+        return array_key_exists('quantity', $entry) && $entry['quantity'] !== null
+            ? (string) ((int) $entry['quantity'])
+            : '';
     }
 
     /**

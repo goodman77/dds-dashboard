@@ -128,6 +128,68 @@ class Services extends BaseService
         );
     }
 
+    public static function shopify(bool $getShared = true): \App\Libraries\Shopify\Shopify
+    {
+        if ($getShared) {
+            return static::getSharedInstance('shopify');
+        }
+
+        $config = config('Shopify');
+
+        return new \App\Libraries\Shopify\Shopify(
+            new \App\Libraries\Shopify\ShopifyClient($config),
+            $config,
+        );
+    }
+
+    public static function inventoryShopifyMatch(bool $getShared = true): \App\Services\InventoryShopifyMatchService
+    {
+        if ($getShared) {
+            return static::getSharedInstance('inventoryShopifyMatch');
+        }
+
+        return new \App\Services\InventoryShopifyMatchService(
+            model(\App\Models\InventoryModel::class),
+            static::shopify(false),
+        );
+    }
+
+    public static function inventoryShopifyMatchJob(bool $getShared = true): \App\Services\InventoryShopifyMatchJobService
+    {
+        if ($getShared) {
+            return static::getSharedInstance('inventoryShopifyMatchJob');
+        }
+
+        return new \App\Services\InventoryShopifyMatchJobService(
+            model(\App\Models\InventoryShopifyMatchJobModel::class),
+            static::inventoryShopifyMatch(false),
+        );
+    }
+
+    public static function inventoryShopifyQtySync(bool $getShared = true): \App\Services\InventoryShopifyQtySyncService
+    {
+        if ($getShared) {
+            return static::getSharedInstance('inventoryShopifyQtySync');
+        }
+
+        return new \App\Services\InventoryShopifyQtySyncService(
+            model(\App\Models\InventoryModel::class),
+            static::shopify(false),
+        );
+    }
+
+    public static function inventoryShopifyQtySyncJob(bool $getShared = true): \App\Services\InventoryShopifyQtySyncJobService
+    {
+        if ($getShared) {
+            return static::getSharedInstance('inventoryShopifyQtySyncJob');
+        }
+
+        return new \App\Services\InventoryShopifyQtySyncJobService(
+            model(\App\Models\InventoryShopifyQtySyncJobModel::class),
+            static::inventoryShopifyQtySync(false),
+        );
+    }
+
     public static function shipStationLocationCheck(bool $getShared = true): \App\Services\ShipStationLocationCheckService
     {
         if ($getShared) {

@@ -21,7 +21,7 @@ class InventoryShipStationCheckJobService
     /**
      * @return array{queued: bool, spawned: bool, message: string, job_id?: int}
      */
-    public function enqueueForSheet(string $sheetName, ?int $userId = null): array
+    public function enqueueForSheet(string $sheetName, ?int $userId = null, bool $withReport = false): array
     {
         $sheetName = trim($sheetName);
 
@@ -29,15 +29,15 @@ class InventoryShipStationCheckJobService
             throw new \InvalidArgumentException('Sheet name is required.');
         }
 
-        return $this->enqueueScope($sheetName, $userId);
+        return $this->enqueueScope($sheetName, $userId, $withReport);
     }
 
     /**
      * @return array{queued: bool, spawned: bool, message: string, job_id?: int}
      */
-    public function enqueueForAll(?int $userId = null): array
+    public function enqueueForAll(?int $userId = null, bool $withReport = false): array
     {
-        return $this->enqueueScope(InventoryShipStationCheckService::ALL_SHEETS, $userId);
+        return $this->enqueueScope(InventoryShipStationCheckService::ALL_SHEETS, $userId, $withReport);
     }
 
     public function run(int $jobId): void
@@ -85,9 +85,19 @@ class InventoryShipStationCheckJobService
         }
 
         try {
+            $jobMeta = is_array($job['result'] ?? null) ? $job['result'] : [];
+            if (is_object($job['result'] ?? null)) {
+                $jobMeta = json_decode(json_encode($job['result']), true) ?: [];
+            }
+            if (is_string($job['result'] ?? null)) {
+                $decoded = json_decode((string) $job['result'], true);
+                $jobMeta = is_array($decoded) ? $decoded : [];
+            }
+            $withReport = ! empty($jobMeta['with_report']);
+
             $result = $isAllSheets
-                ? $this->check->checkAll(null, false, $jobId)
-                : $this->check->checkSheet($sheetName, null, false, $jobId);
+                ? $this->check->checkAll(null, false, $jobId, null, $withReport)
+                : $this->check->checkSheet($sheetName, null, false, $jobId, null, $withReport);
 
             $this->completeRun($jobId, $logId, $sheetName, $result);
         } catch (\Throwable $exception) {
@@ -548,7 +558,7 @@ class InventoryShipStationCheckJobService
     /**
      * @return array{queued: bool, spawned: bool, message: string, job_id?: int}
      */
-    private function enqueueScope(string $sheetName, ?int $userId): array
+    private function enqueueScope(string $sheetName, ?int $userId, bool $withReport = false): array
     {
         $active = $this->jobs->getActive();
 
@@ -574,6 +584,7 @@ class InventoryShipStationCheckJobService
             'status'           => 'queued',
             'sheet_name'       => $sheetName,
             'progress_message' => $progressMessage,
+            'result'           => ['with_report' => $withReport],
         ]);
 
         $logId = service('activityLog')->logInventoryShipStationCheckQueued($jobId, $sheetName, $userId);
