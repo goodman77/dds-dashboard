@@ -1,0 +1,368 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Services;
+
+use App\Libraries\Net32\Net32Stores;
+use App\Models\InventoryModel;
+use App\Models\ShopifyOrderEventModel;
+
+/**
+ * Process Shopify order webhooks: deduct LV, push Net32 + Shopify, log.
+ */
+class InventoryShopifyOrderSyncService
+{
+    public function __construct(
+        private readonly InventoryModel $inventory,
+        private readonly ShopifyOrderEventModel $events,
+        private readonly InventoryQuantityCheckService $quantityCheck,
+        private readonly InventoryShopifyQtySyncService $shopifyQtySync,
+    ) {
+    }
+
+    /**
+     * @param array<string, mixed> $order
+     *
+     * @return array{
+     *     ok: bool,
+     *     duplicate: bool,
+     *     status: string,
+     *     message: string,
+     *     event_id?: int,
+     *     lines?: list<array<string, mixed>>,
+     *     warnings?: list<string>
+     * }
+     */
+    public function processPaidOrder(array $order, string $topic = 'orders/paid'): array
+    {
+        $orderId = (int) ($order['id'] ?? 0);
+        $topic   = trim($topic) !== '' ? trim($topic) : 'orders/paid';
+
+        if ($orderId <= 0) {
+            return [
+                'ok'        => false,
+                'duplicate' => false,
+                'status'    => 'ignored',
+                'message'   => 'Shopify order payload missing id.',
+            ];
+        }
+
+        $orderName = trim((string) ($order['name'] ?? ('#' . $orderId)));
+        $existing  = $this->events->findByOrderAndTopic($orderId, $topic);
+
+        if ($existing !== null) {
+            $status = (string) ($existing['status'] ?? '');
+
+            if (in_array($status, ['completed', 'processing'], true)) {
+                return [
+                    'ok'        => true,
+                    'duplicate' => true,
+                    'status'    => $status,
+                    'message'   => sprintf('Order %s already %s.', $orderName, $status),
+                    'event_id'  => (int) $existing['id'],
+                ];
+            }
+        }
+
+        $eventId = $existing !== null
+            ? (int) $existing['id']
+            : (int) $this->events->insert([
+                'shopify_order_id' => $orderId,
+                'order_name'       => $orderName,
+                'topic'            => $topic,
+                'status'           => 'processing',
+            ]);
+
+        if ($existing !== null) {
+            $this->events->update($eventId, [
+                'status'        => 'processing',
+                'error_message' => null,
+                'order_name'    => $orderName,
+            ]);
+        }
+
+        try {
+            $lineQtyBySku = $this->aggregateLineQuantities($order);
+            $lines        = [];
+            $warnings     = [];
+
+            if ($lineQtyBySku === []) {
+                $message = sprintf('Shopify order %s had no SKU line items to sync.', $orderName);
+                $logId   = service('activityLog')->logInventoryShopifySale(
+                    $message,
+                    'ignored',
+                    [
+                        'shopify_order_id' => $orderId,
+                        'order_name'       => $orderName,
+                        'topic'            => $topic,
+                        'lines'            => [],
+                    ],
+                    $orderId,
+                );
+
+                $this->events->update($eventId, [
+                    'status'          => 'ignored',
+                    'activity_log_id' => $logId,
+                    'result'          => ['lines' => []],
+                    'processed_at'    => date('Y-m-d H:i:s'),
+                ]);
+
+                return [
+                    'ok'        => true,
+                    'duplicate' => false,
+                    'status'    => 'ignored',
+                    'message'   => $message,
+                    'event_id'  => $eventId,
+                    'lines'     => [],
+                ];
+            }
+
+            foreach ($lineQtyBySku as $sku => $soldQty) {
+                $lines[] = $this->processSkuSale($sku, $soldQty, $warnings);
+            }
+
+            $updated = count(array_filter($lines, static fn (array $line): bool => ($line['status'] ?? '') === 'updated'));
+            $missing = count(array_filter($lines, static fn (array $line): bool => ($line['status'] ?? '') === 'missing'));
+            $failed  = count(array_filter($lines, static fn (array $line): bool => ($line['status'] ?? '') === 'failed'));
+
+            $status = $failed > 0 && $updated === 0
+                ? 'failed'
+                : ($updated > 0 || $missing > 0 ? 'completed' : 'ignored');
+
+            $message = sprintf(
+                'Shopify order %s: sold %d SKU line(s). Updated %d, not in inventory %d, failed %d.',
+                $orderName,
+                count($lines),
+                $updated,
+                $missing,
+                $failed,
+            );
+
+            if ($warnings !== []) {
+                $message .= ' ' . implode(' ', array_slice($warnings, 0, 3));
+            }
+
+            $logId = service('activityLog')->logInventoryShopifySale(
+                $message,
+                $status === 'failed' ? 'failed' : 'completed',
+                [
+                    'shopify_order_id' => $orderId,
+                    'order_name'       => $orderName,
+                    'topic'            => $topic,
+                    'lines'            => $lines,
+                    'warnings'         => $warnings,
+                    'updated'          => $updated,
+                    'missing'          => $missing,
+                    'failed'           => $failed,
+                ],
+                $orderId,
+            );
+
+            $this->events->update($eventId, [
+                'status'          => $status,
+                'activity_log_id' => $logId,
+                'result'          => [
+                    'lines'    => $lines,
+                    'warnings' => $warnings,
+                    'updated'  => $updated,
+                    'missing'  => $missing,
+                    'failed'   => $failed,
+                ],
+                'error_message'   => $status === 'failed' ? mb_substr($message, 0, 500) : null,
+                'processed_at'    => date('Y-m-d H:i:s'),
+            ]);
+
+            return [
+                'ok'        => $status !== 'failed',
+                'duplicate' => false,
+                'status'    => $status,
+                'message'   => $message,
+                'event_id'  => $eventId,
+                'lines'     => $lines,
+                'warnings'  => $warnings,
+            ];
+        } catch (\Throwable $exception) {
+            $message = sprintf('Shopify order %s failed: %s', $orderName, $exception->getMessage());
+
+            $logId = service('activityLog')->logInventoryShopifySale(
+                $message,
+                'failed',
+                [
+                    'shopify_order_id' => $orderId,
+                    'order_name'       => $orderName,
+                    'topic'            => $topic,
+                    'error'            => $exception->getMessage(),
+                ],
+                $orderId,
+            );
+
+            $this->events->update($eventId, [
+                'status'          => 'failed',
+                'activity_log_id' => $logId,
+                'error_message'   => mb_substr($exception->getMessage(), 0, 500),
+                'processed_at'    => date('Y-m-d H:i:s'),
+            ]);
+
+            return [
+                'ok'        => false,
+                'duplicate' => false,
+                'status'    => 'failed',
+                'message'   => $message,
+                'event_id'  => $eventId,
+            ];
+        }
+    }
+
+    /**
+     * @param array<string, mixed> $order
+     *
+     * @return array<string, int> sku => qty
+     */
+    private function aggregateLineQuantities(array $order): array
+    {
+        $items = $order['line_items'] ?? [];
+
+        if (! is_array($items)) {
+            return [];
+        }
+
+        /** @var array<string, array{sku: string, qty: int}> $bySku */
+        $bySku = [];
+
+        foreach ($items as $item) {
+            if (! is_array($item)) {
+                continue;
+            }
+
+            $sku = trim((string) ($item['sku'] ?? ''));
+            $qty = max(0, (int) ($item['quantity'] ?? 0));
+
+            if ($sku === '' || $qty <= 0) {
+                continue;
+            }
+
+            $key = strtoupper($sku);
+
+            if (! isset($bySku[$key])) {
+                $bySku[$key] = ['sku' => $sku, 'qty' => 0];
+            }
+
+            $bySku[$key]['qty'] += $qty;
+        }
+
+        $out = [];
+
+        foreach ($bySku as $entry) {
+            $out[$entry['sku']] = $entry['qty'];
+        }
+
+        return $out;
+    }
+
+    /**
+     * @param list<string> $warnings
+     *
+     * @return array<string, mixed>
+     */
+    private function processSkuSale(string $sku, int $soldQty, array &$warnings): array
+    {
+        $row = $this->inventory->findPreferredRowForSku($sku);
+
+        if ($row === null) {
+            $warnings[] = sprintf('SKU %s not found in inventory.', $sku);
+
+            return [
+                'sku'      => $sku,
+                'sold_qty' => $soldQty,
+                'status'   => 'missing',
+                'message'  => 'Not found in inventory.',
+            ];
+        }
+
+        $rowId     = (int) ($row['id'] ?? 0);
+        $canonical = trim((string) ($row['sku'] ?? $sku));
+        $currentLv = Net32Stores::qtyFromRow($row, Net32Stores::LV);
+        $currentLv = $currentLv === null || $currentLv === '' ? 0 : max(0, (int) $currentLv);
+        $newLv     = max(0, $currentLv - $soldQty);
+
+        $line = [
+            'sku'         => $canonical,
+            'inventory_id'=> $rowId,
+            'sold_qty'    => $soldQty,
+            'lv_before'   => $currentLv,
+            'lv_after'    => $newLv,
+            'net32'       => null,
+            'shopify'     => null,
+            'status'      => 'updated',
+            'message'     => '',
+        ];
+
+        if ($newLv === $currentLv && $soldQty > 0 && $currentLv === 0) {
+            $line['message'] = 'LV already 0; nothing to deduct.';
+            $line['status']  = 'updated';
+            // Still try to align Shopify to 0.
+        }
+
+        $net32 = $this->quantityCheck->pushStoreQuantitiesToNet32($canonical, [
+            Net32Stores::LV => $newLv,
+        ]);
+
+        if (! ($net32['ok'] ?? false)) {
+            $line['status']  = 'failed';
+            $line['net32']   = 'failed';
+            $line['message'] = (string) ($net32['message'] ?? 'Net32 update failed.');
+            $warnings[]      = sprintf('%s: %s', $canonical, $line['message']);
+
+            return $line;
+        }
+
+        $line['net32'] = 'updated';
+
+        $syncedAt = date('Y-m-d H:i:s');
+        $this->inventory->builder = null;
+        $this->inventory->update($rowId, [
+            'quantity'         => $newLv,
+            'qty_lv'           => $newLv,
+            'net32_checked_at' => $syncedAt,
+            'net32_exists_lv'  => 1,
+        ]);
+
+        $fresh = $this->inventory->find($rowId) ?? array_merge($row, [
+            'quantity' => $newLv,
+            'qty_lv'   => $newLv,
+        ]);
+
+        if (! empty($fresh['shopify_exists']) && trim((string) ($fresh['shopify_inventory_item_id'] ?? '')) !== '') {
+            $shopify = $this->shopifyQtySync->pushLvFromInventoryRow($fresh);
+
+            if (! ($shopify['ok'] ?? false)) {
+                $line['shopify'] = 'failed';
+                $line['status']  = 'failed';
+                $line['message'] = trim(
+                    'Net32/dashboard updated, but Shopify failed: '
+                    . (string) ($shopify['message'] ?? 'unknown error'),
+                );
+                $warnings[] = sprintf('%s: %s', $canonical, $line['message']);
+
+                return $line;
+            }
+
+            $line['shopify'] = ! empty($shopify['skipped']) ? 'unchanged' : 'updated';
+        } else {
+            $line['shopify'] = 'skipped_not_matched';
+            $warnings[]      = sprintf('%s: not matched in Shopify (run Match Shopify).', $canonical);
+        }
+
+        $line['message'] = sprintf(
+            'LV %d→%d (sold %d). Net32 %s. Shopify %s.',
+            $currentLv,
+            $newLv,
+            $soldQty,
+            (string) $line['net32'],
+            (string) $line['shopify'],
+        );
+
+        return $line;
+    }
+}

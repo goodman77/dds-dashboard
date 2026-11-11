@@ -14,6 +14,9 @@ service('auth')->routes($routes);
 $routes->get('setup/migrate', 'Setup::migrate');
 $routes->post('setup/migrate', 'Setup::migrate');
 
+// Shopify webhooks (HMAC verified in controller; no login).
+$routes->post('webhooks/shopify/orders', 'ShopifyWebhooks::orders');
+
 $routes->group('', ['filter' => 'session'], static function ($routes) {
     $routes->get('dashboard', 'Dashboard::index');
     $routes->get('inventory', 'BinLocations::index');

@@ -138,6 +138,7 @@ class ActivityLogModel extends Model
             'inventory_shopify_match'     => 'Shopify Product Match',
             'inventory_shopify_qty_sync'  => 'Shopify Qty Sync',
             'inventory_shopify_override'  => 'Shopify Qty Update',
+            'inventory_shopify_sale'      => 'Shopify Sale',
             'edit_qty'                    => 'Edit',
             'inventory_delete'            => 'Delete',
         ];

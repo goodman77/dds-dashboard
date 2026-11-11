@@ -305,8 +305,24 @@ class ActivityLogService
     }
 
     /**
-     * @param array<string, mixed> $result
+     * @param array<string, mixed> $details
      */
+    public function logInventoryShopifySale(
+        string $message,
+        string $status = 'completed',
+        array $details = [],
+        ?int $referenceId = null,
+    ): int {
+        return $this->log(
+            'inventory_shopify_sale',
+            $status,
+            $message,
+            $details,
+            null,
+            $referenceId,
+        );
+    }
+
     /**
      * Log a manual Shopify qty update (from Override chip).
      * $from / $to are the Shopify available qty before and after the push.
@@ -983,6 +999,7 @@ class ActivityLogService
                 'inventory_shopify_match' => $this->shopifyMatchChips($details),
                 'inventory_shopify_qty_sync' => $this->shopifyQtySyncChips($details),
                 'inventory_shopify_override' => $this->shopifyOverrideChips($details),
+                'inventory_shopify_sale' => $this->shopifySaleChips($details),
                 'inventory_qty_sync' => $this->qtySyncChips($details),
                 'inventory_shipstation_check' => $this->shipStationChips($details),
                 'inventory_import' => $this->importChips($details),
@@ -1066,6 +1083,16 @@ class ActivityLogService
             $this->chip('Was', $from, 'secondary'),
             $this->chip('Now', $to, $details['to'] === null ? 'warning' : 'info'),
             $this->chip('Rows', $details['updated_rows'] ?? null, 'secondary'),
+        ]));
+    }
+
+    private function shopifySaleChips(array $details): array
+    {
+        return array_values(array_filter([
+            $this->chip('Order', $details['order_name'] ?? null, 'secondary'),
+            $this->chip('Updated', $details['updated'] ?? null, 'success'),
+            $this->chip('Missing', $details['missing'] ?? null, 'warning'),
+            $this->chip('Failed', $details['failed'] ?? null, 'danger'),
         ]));
     }
 

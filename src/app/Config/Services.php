@@ -190,6 +190,20 @@ class Services extends BaseService
         );
     }
 
+    public static function inventoryShopifyOrderSync(bool $getShared = true): \App\Services\InventoryShopifyOrderSyncService
+    {
+        if ($getShared) {
+            return static::getSharedInstance('inventoryShopifyOrderSync');
+        }
+
+        return new \App\Services\InventoryShopifyOrderSyncService(
+            model(\App\Models\InventoryModel::class),
+            model(\App\Models\ShopifyOrderEventModel::class),
+            static::inventoryQuantityCheck(false),
+            static::inventoryShopifyQtySync(false),
+        );
+    }
+
     public static function shipStationLocationCheck(bool $getShared = true): \App\Services\ShipStationLocationCheckService
     {
         if ($getShared) {

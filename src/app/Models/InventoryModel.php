@@ -79,6 +79,31 @@ class InventoryModel extends Model
     }
 
     /**
+     * Prefer main SKU + Shopify-matched row when the same SKU appears more than once.
+     */
+    public function findPreferredRowForSku(string $sku): ?array
+    {
+        $sku = trim($sku);
+
+        if ($sku === '') {
+            return null;
+        }
+
+        $this->builder = null;
+
+        $row = $this->where('LOWER(sku)', strtolower($sku))
+            ->orderBy('is_main_sku', 'DESC')
+            ->orderBy('shopify_exists', 'DESC')
+            ->orderBy('qty_lv', 'DESC')
+            ->orderBy('id', 'ASC')
+            ->first();
+
+        $this->builder = null;
+
+        return $row;
+    }
+
+    /**
      * @param array<string, mixed> $record
      */
     public function insertSkuRecord(array $record): bool

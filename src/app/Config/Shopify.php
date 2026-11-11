@@ -44,4 +44,10 @@ class Shopify extends BaseConfig
      * Request timeout in seconds.
      */
     public int $timeout = 30;
+
+    /**
+     * Shopify webhook HMAC secret. Defaults to clientSecret when empty
+     * (custom apps often use the same shared secret for webhooks).
+     */
+    public string $webhookSecret = '';
 }
