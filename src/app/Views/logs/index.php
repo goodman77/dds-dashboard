@@ -399,6 +399,51 @@
         button.innerHTML = '<i class="bi bi-x-circle"></i> ' + (button.dataset.cancelLabel || 'Cancel');
     }
 
+    const openDetailsKey = 'logsOpenDetails';
+
+    function getOpenDetailIds() {
+        return Array.prototype.slice
+            .call(document.querySelectorAll('.log-detail-panel.show'))
+            .map(function (el) { return el.id; })
+            .filter(Boolean);
+    }
+
+    function rememberOpenDetailsBeforeReload() {
+        try {
+            sessionStorage.setItem(openDetailsKey, JSON.stringify(getOpenDetailIds()));
+        } catch (e) {
+            // ignore storage failures
+        }
+    }
+
+    function restoreOpenDetails() {
+        let ids = [];
+
+        try {
+            ids = JSON.parse(sessionStorage.getItem(openDetailsKey) || '[]');
+        } catch (e) {
+            ids = [];
+        }
+
+        if (!Array.isArray(ids) || ids.length === 0) {
+            return;
+        }
+
+        ids.forEach(function (id) {
+            const panel = document.getElementById(id);
+
+            if (!panel) {
+                return;
+            }
+
+            panel.classList.add('show');
+
+            document.querySelectorAll('[data-bs-target="#' + id + '"]').forEach(function (btn) {
+                btn.setAttribute('aria-expanded', 'true');
+            });
+        });
+    }
+
     function startPolling() {
         if (pollTimer !== null) {
             return;
@@ -406,6 +451,7 @@
 
         pollTimer = window.setInterval(function () {
             if (document.querySelector('[data-log-active="1"]')) {
+                rememberOpenDetailsBeforeReload();
                 window.location.reload();
             } else {
                 window.clearInterval(pollTimer);
@@ -413,6 +459,8 @@
             }
         }, 3000);
     }
+
+    restoreOpenDetails();
 
     document.querySelectorAll('.log-cancel-btn').forEach(function (button) {
         button.addEventListener('click', function () {
@@ -466,6 +514,7 @@
                     }
 
                     if (data.status === 'cancelled') {
+                        rememberOpenDetailsBeforeReload();
                         window.location.reload();
                         return;
                     }
