@@ -972,6 +972,15 @@ class ActivityLogService
         $meta  = [];
         $errors = $this->extractErrorList($details);
 
+        if ($action === 'inventory_shopify_sale' && isset($details['warnings']) && is_array($details['warnings'])) {
+            foreach ($details['warnings'] as $warning) {
+                if (is_string($warning) && trim($warning) !== '') {
+                    $errors[] = trim($warning);
+                }
+            }
+            $errors = array_values(array_unique($errors));
+        }
+
         if ($details !== []) {
             $sheetName = trim((string) ($details['sheet_name'] ?? ''));
 
@@ -1026,6 +1035,54 @@ class ActivityLogService
             $summaryText = '';
         } elseif (mb_strlen($summaryText) > 160) {
             $summaryText = mb_substr($summaryText, 0, 160) . '…';
+        }
+
+        if ($action === 'inventory_shopify_sale') {
+            if (! empty($details['order_name'])) {
+                $meta[] = ['label' => 'Order', 'value' => (string) $details['order_name']];
+            }
+
+            if (! empty($details['shopify_order_id'])) {
+                $meta[] = ['label' => 'Shopify order ID', 'value' => (string) $details['shopify_order_id']];
+            }
+
+            $lines = $details['lines'] ?? null;
+
+            if (is_array($lines)) {
+                foreach ($lines as $line) {
+                    if (! is_array($line)) {
+                        continue;
+                    }
+
+                    $sku = trim((string) ($line['sku'] ?? ''));
+
+                    if ($sku === '') {
+                        continue;
+                    }
+
+                    $sold   = (int) ($line['sold_qty'] ?? 0);
+                    $before = $line['lv_before'] ?? null;
+                    $after  = $line['lv_after'] ?? null;
+                    $lineStatus = (string) ($line['status'] ?? '');
+
+                    if ($before !== null && $after !== null) {
+                        $value = sprintf(
+                            'LV %s → %s (sold %d)%s',
+                            $this->stringifyDetailValue($before),
+                            $this->stringifyDetailValue($after),
+                            $sold,
+                            $lineStatus !== '' && $lineStatus !== 'updated' ? ' [' . $lineStatus . ']' : '',
+                        );
+                    } else {
+                        $value = trim((string) ($line['message'] ?? $lineStatus));
+                        if ($value === '') {
+                            $value = 'sold ' . $sold;
+                        }
+                    }
+
+                    $meta[] = ['label' => $sku, 'value' => $value];
+                }
+            }
         }
 
         $hasDetails = $message !== ''

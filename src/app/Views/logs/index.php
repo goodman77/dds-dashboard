@@ -508,6 +508,11 @@
             body.set(csrfName, csrfHash);
             body.set('log_id', logId);
 
+            const controller = new AbortController();
+            const timeoutId = window.setTimeout(function () {
+                controller.abort();
+            }, 90000);
+
             fetch(replayShopifySaleUrl, {
                 method: 'POST',
                 headers: {
@@ -516,17 +521,37 @@
                     'Content-Type': 'application/x-www-form-urlencoded',
                 },
                 body: body.toString(),
+                signal: controller.signal,
             })
                 .then(function (response) {
-                    return response.json().then(function (data) {
-                        return { ok: response.ok, data: data };
+                    return response.text().then(function (text) {
+                        let data = null;
+
+                        try {
+                            data = text ? JSON.parse(text) : null;
+                        } catch (e) {
+                            data = null;
+                        }
+
+                        return {
+                            ok: response.ok,
+                            status: response.status,
+                            data: data,
+                            raw: text,
+                        };
                     });
                 })
                 .then(function (result) {
+                    window.clearTimeout(timeoutId);
                     const data = result.data || {};
 
                     if (!result.ok || !data.ok) {
-                        window.alert(data.message || 'Could not rerun this Shopify sale.');
+                        const message = (data && data.message)
+                            ? data.message
+                            : ('Could not rerun this Shopify sale'
+                                + (result.status ? ' (HTTP ' + result.status + ')' : '')
+                                + '.');
+                        window.alert(message);
                         button.disabled = false;
                         button.innerHTML = originalHtml;
                         return;
@@ -534,8 +559,14 @@
 
                     window.location.reload();
                 })
-                .catch(function () {
-                    window.alert('Could not rerun this Shopify sale. Please try again.');
+                .catch(function (error) {
+                    window.clearTimeout(timeoutId);
+                    const aborted = error && error.name === 'AbortError';
+                    window.alert(
+                        aborted
+                            ? 'Rerun timed out after 90 seconds. Check Shopify scopes/token and try again.'
+                            : 'Could not rerun this Shopify sale. Please try again.',
+                    );
                     button.disabled = false;
                     button.innerHTML = originalHtml;
                 });
