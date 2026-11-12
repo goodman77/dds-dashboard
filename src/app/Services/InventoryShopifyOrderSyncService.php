@@ -320,7 +320,6 @@ class InventoryShopifyOrderSyncService
         $line['net32'] = 'updated';
 
         $syncedAt = date('Y-m-d H:i:s');
-        $this->inventory->builder = null;
         $this->inventory->update($rowId, [
             'quantity'         => $newLv,
             'qty_lv'           => $newLv,
