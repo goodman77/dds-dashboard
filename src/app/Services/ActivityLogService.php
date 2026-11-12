@@ -324,6 +324,14 @@ class ActivityLogService
     }
 
     /**
+     * @param array<string, mixed> $details
+     */
+    public function updateInventoryShopifySaleLog(int $logId, string $status, string $message, array $details = []): void
+    {
+        $this->logs->updateEntry($logId, $status, $message, $details);
+    }
+
+    /**
      * Log a manual Shopify qty update (from Override chip).
      * $from / $to are the Shopify available qty before and after the push.
      *

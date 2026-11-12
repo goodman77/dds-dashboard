@@ -97,6 +97,39 @@ class Logs extends BaseController
             ->setJSON($result);
     }
 
+    public function replayShopifySale(): ResponseInterface
+    {
+        $logId = (int) $this->request->getPost('log_id');
+
+        if ($logId <= 0) {
+            return $this->response
+                ->setStatusCode(422)
+                ->setJSON(['ok' => false, 'message' => 'Log ID is required.']);
+        }
+
+        try {
+            $result = service('inventoryShopifyOrderSync')->replayFromActivityLog($logId);
+        } catch (\Throwable $exception) {
+            return $this->response
+                ->setStatusCode(500)
+                ->setJSON([
+                    'ok'      => false,
+                    'message' => 'Replay failed: ' . $exception->getMessage(),
+                ]);
+        }
+
+        $ok = (bool) ($result['ok'] ?? false) && ($result['status'] ?? '') !== 'failed';
+
+        return $this->response
+            ->setStatusCode($ok ? 200 : 422)
+            ->setJSON([
+                'ok'      => $ok,
+                'status'  => (string) ($result['status'] ?? ''),
+                'message' => (string) ($result['message'] ?? ''),
+                'log_id'  => $logId,
+            ]);
+    }
+
     public function downloadShopifyMatchReport(int $logId)
     {
         return $this->downloadCsvReport($logId);
@@ -171,15 +204,20 @@ class Logs extends BaseController
         $activityLog = service('activityLog');
 
         foreach ($entries as &$entry) {
-            $entry['can_cancel']       = false;
-            $entry['cancel_requested'] = false;
-            $entry['is_active']        = false;
-            $entry['job_id']           = null;
-            $entry['csv_report_url']   = null;
+            $entry['can_cancel']             = false;
+            $entry['cancel_requested']       = false;
+            $entry['is_active']              = false;
+            $entry['job_id']                 = null;
+            $entry['csv_report_url']         = null;
+            $entry['can_replay_shopify_sale'] = false;
 
             $action = (string) ($entry['action'] ?? '');
             $status = (string) ($entry['status'] ?? '');
             $prefix = $this->reportPrefixForAction($action);
+
+            if ($action === 'inventory_shopify_sale' && $status === 'failed') {
+                $entry['can_replay_shopify_sale'] = true;
+            }
 
             if ($prefix !== null && in_array($status, ['completed', 'failed', 'cancelled'], true)) {
                 $details = $entry['details'] ?? null;

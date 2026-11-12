@@ -201,6 +201,7 @@ class Services extends BaseService
             model(\App\Models\ShopifyOrderEventModel::class),
             static::inventoryQuantityCheck(false),
             static::inventoryShopifyQtySync(false),
+            static::shopify(false),
         );
     }
 

@@ -46,6 +46,7 @@ $routes->group('', ['filter' => 'session'], static function ($routes) {
     $routes->get('inventory/shopify-qty-sync-status', 'BinLocations::shopifyQtySyncStatus');
     $routes->get('logs', 'Logs::index');
     $routes->post('logs/cancel-job', 'Logs::cancelJob');
+    $routes->post('logs/replay-shopify-sale', 'Logs::replayShopifySale');
     $routes->get('logs/(:num)/csv-report', 'Logs::downloadCsvReport/$1');
     $routes->get('logs/(:num)/shopify-match-report', 'Logs::downloadShopifyMatchReport/$1');
     $routes->get('logs/(:num)/shopify-qty-sync-report', 'Logs::downloadShopifyQtySyncReport/$1');

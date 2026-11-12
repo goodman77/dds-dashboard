@@ -267,7 +267,21 @@
                                                         <?php endif ?>
                                                     </button>
                                                 <?php endif ?>
-                                                <?php if (empty($entry['csv_report_url']) && ! $hasDetails && ! $showCancelControl) : ?>
+                                                <?php if (! empty($entry['can_replay_shopify_sale'])) : ?>
+                                                    <button
+                                                        type="button"
+                                                        class="btn btn-outline-primary btn-sm log-replay-shopify-sale-btn"
+                                                        data-log-id="<?= esc((string) ($entry['id'] ?? '')) ?>"
+                                                    >
+                                                        <i class="bi bi-arrow-repeat"></i> Rerun
+                                                    </button>
+                                                <?php endif ?>
+                                                <?php if (
+                                                    empty($entry['csv_report_url'])
+                                                    && ! $hasDetails
+                                                    && ! $showCancelControl
+                                                    && empty($entry['can_replay_shopify_sale'])
+                                                ) : ?>
                                                     <span class="text-muted small">—</span>
                                                 <?php endif ?>
                                             </div>
@@ -337,6 +351,7 @@
 <script>
 (function () {
     const cancelUrl = <?= json_encode(site_url('logs/cancel-job')) ?>;
+    const replayShopifySaleUrl = <?= json_encode(site_url('logs/replay-shopify-sale')) ?>;
     const csrfName = <?= json_encode(csrf_token()) ?>;
     let csrfHash = <?= json_encode(csrf_hash()) ?>;
     let pollTimer = null;
@@ -465,6 +480,64 @@
                     } else {
                         resetButton(button);
                     }
+                });
+        });
+    });
+
+    document.querySelectorAll('.log-replay-shopify-sale-btn').forEach(function (button) {
+        button.addEventListener('click', function () {
+            if (button.disabled) {
+                return;
+            }
+
+            const logId = button.dataset.logId || '';
+
+            if (!logId) {
+                return;
+            }
+
+            if (!window.confirm('Rerun this failed Shopify sale? It will fetch the order again and deduct LV / update Net32 + Shopify if needed.')) {
+                return;
+            }
+
+            const originalHtml = button.innerHTML;
+            button.disabled = true;
+            button.innerHTML = '<span class="spinner-border spinner-border-sm" role="status" aria-hidden="true"></span> Rerunning...';
+
+            const body = new URLSearchParams();
+            body.set(csrfName, csrfHash);
+            body.set('log_id', logId);
+
+            fetch(replayShopifySaleUrl, {
+                method: 'POST',
+                headers: {
+                    'X-Requested-With': 'XMLHttpRequest',
+                    'Accept': 'application/json',
+                    'Content-Type': 'application/x-www-form-urlencoded',
+                },
+                body: body.toString(),
+            })
+                .then(function (response) {
+                    return response.json().then(function (data) {
+                        return { ok: response.ok, data: data };
+                    });
+                })
+                .then(function (result) {
+                    const data = result.data || {};
+
+                    if (!result.ok || !data.ok) {
+                        window.alert(data.message || 'Could not rerun this Shopify sale.');
+                        button.disabled = false;
+                        button.innerHTML = originalHtml;
+                        return;
+                    }
+
+                    window.location.reload();
+                })
+                .catch(function () {
+                    window.alert('Could not rerun this Shopify sale. Please try again.');
+                    button.disabled = false;
+                    button.innerHTML = originalHtml;
                 });
         });
     });

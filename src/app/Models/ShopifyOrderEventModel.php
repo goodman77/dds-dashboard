@@ -39,4 +39,18 @@ class ShopifyOrderEventModel extends Model
             ->where('topic', $topic)
             ->first();
     }
+
+    /**
+     * @return list<array<string, mixed>>
+     */
+    public function findFailed(int $limit = 50): array
+    {
+        $this->builder = null;
+
+        $rows = $this->where('status', 'failed')
+            ->orderBy('id', 'DESC')
+            ->findAll(max(1, $limit));
+
+        return is_array($rows) ? $rows : [];
+    }
 }
