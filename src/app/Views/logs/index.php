@@ -72,6 +72,13 @@
                 gap: 0.35rem;
                 justify-content: flex-end;
             }
+            .log-details-btn .log-details-chevron {
+                display: inline-block;
+                transition: transform 0.15s ease;
+            }
+            .log-details-btn[aria-expanded="true"] .log-details-chevron {
+                transform: rotate(180deg);
+            }
         </style>
 
         <div class="card">
@@ -241,13 +248,13 @@
                                                 <?php if ($hasDetails) : ?>
                                                     <button
                                                         type="button"
-                                                        class="btn btn-outline-secondary btn-sm"
+                                                        class="btn btn-outline-secondary btn-sm log-details-btn"
                                                         data-bs-toggle="collapse"
                                                         data-bs-target="#<?= esc($detailId) ?>"
                                                         aria-expanded="false"
                                                         aria-controls="<?= esc($detailId) ?>"
                                                     >
-                                                        <i class="bi bi-chevron-down"></i> Details
+                                                        <i class="bi bi-chevron-down log-details-chevron" aria-hidden="true"></i> Details
                                                     </button>
                                                 <?php endif ?>
                                                 <?php if ($showCancelControl) : ?>
@@ -354,7 +361,6 @@
     const replayShopifySaleUrl = <?= json_encode(site_url('logs/replay-shopify-sale')) ?>;
     const csrfName = <?= json_encode(csrf_token()) ?>;
     let csrfHash = <?= json_encode(csrf_hash()) ?>;
-    let pollTimer = null;
 
     function resolveCancelMessage(button) {
         const action = button.dataset.action || '';
@@ -398,69 +404,6 @@
         button.disabled = false;
         button.innerHTML = '<i class="bi bi-x-circle"></i> ' + (button.dataset.cancelLabel || 'Cancel');
     }
-
-    const openDetailsKey = 'logsOpenDetails';
-
-    function getOpenDetailIds() {
-        return Array.prototype.slice
-            .call(document.querySelectorAll('.log-detail-panel.show'))
-            .map(function (el) { return el.id; })
-            .filter(Boolean);
-    }
-
-    function rememberOpenDetailsBeforeReload() {
-        try {
-            sessionStorage.setItem(openDetailsKey, JSON.stringify(getOpenDetailIds()));
-        } catch (e) {
-            // ignore storage failures
-        }
-    }
-
-    function restoreOpenDetails() {
-        let ids = [];
-
-        try {
-            ids = JSON.parse(sessionStorage.getItem(openDetailsKey) || '[]');
-        } catch (e) {
-            ids = [];
-        }
-
-        if (!Array.isArray(ids) || ids.length === 0) {
-            return;
-        }
-
-        ids.forEach(function (id) {
-            const panel = document.getElementById(id);
-
-            if (!panel) {
-                return;
-            }
-
-            panel.classList.add('show');
-
-            document.querySelectorAll('[data-bs-target="#' + id + '"]').forEach(function (btn) {
-                btn.setAttribute('aria-expanded', 'true');
-            });
-        });
-    }
-
-    function startPolling() {
-        if (pollTimer !== null) {
-            return;
-        }
-
-        pollTimer = window.setInterval(function () {
-            if (document.querySelector('[data-log-active="1"]')) {
-                rememberOpenDetailsBeforeReload();
-                window.location.reload();
-            } else {
-                window.clearInterval(pollTimer);
-                pollTimer = null;
-            }
-        }, 3000);
-    }
-
-    restoreOpenDetails();
 
     document.querySelectorAll('.log-cancel-btn').forEach(function (button) {
         button.addEventListener('click', function () {
@@ -514,13 +457,11 @@
                     }
 
                     if (data.status === 'cancelled') {
-                        rememberOpenDetailsBeforeReload();
                         window.location.reload();
                         return;
                     }
 
                     setButtonForceStop(button);
-                    startPolling();
                 })
                 .catch(function () {
                     window.alert('Could not cancel this job. Please try again.');
@@ -621,10 +562,6 @@
                 });
         });
     });
-
-    if (document.querySelector('[data-log-active="1"]')) {
-        startPolling();
-    }
 })();
 </script>
 
