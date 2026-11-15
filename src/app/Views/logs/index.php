@@ -22,6 +22,7 @@
         <?php if (session('error')) : ?>
             <div class="alert alert-danger"><?= esc(session('error')) ?></div>
         <?php endif ?>
+        <div id="logs-client-flash" class="d-none" role="status"></div>
 
         <style>
             .log-summary-chips {
@@ -361,6 +362,45 @@
     const replayShopifySaleUrl = <?= json_encode(site_url('logs/replay-shopify-sale')) ?>;
     const csrfName = <?= json_encode(csrf_token()) ?>;
     let csrfHash = <?= json_encode(csrf_hash()) ?>;
+    const flashSuccessKey = 'logsFlashSuccess';
+    const flashErrorKey = 'logsFlashError';
+
+    function showClientFlash() {
+        const el = document.getElementById('logs-client-flash');
+
+        if (!el) {
+            return;
+        }
+
+        let message = '';
+        let tone = 'success';
+
+        try {
+            message = sessionStorage.getItem(flashSuccessKey) || '';
+            if (message) {
+                sessionStorage.removeItem(flashSuccessKey);
+                tone = 'success';
+            } else {
+                message = sessionStorage.getItem(flashErrorKey) || '';
+                if (message) {
+                    sessionStorage.removeItem(flashErrorKey);
+                    tone = 'danger';
+                }
+            }
+        } catch (e) {
+            message = '';
+        }
+
+        if (!message) {
+            return;
+        }
+
+        el.className = 'alert alert-' + tone;
+        el.textContent = message;
+        el.classList.remove('d-none');
+    }
+
+    showClientFlash();
 
     function resolveCancelMessage(button) {
         const action = button.dataset.action || '';
@@ -545,6 +585,15 @@
                         button.disabled = false;
                         button.innerHTML = originalHtml;
                         return;
+                    }
+
+                    try {
+                        sessionStorage.setItem(
+                            flashSuccessKey,
+                            data.message || 'Shopify sale rerun finished successfully.',
+                        );
+                    } catch (e) {
+                        window.alert(data.message || 'Shopify sale rerun finished successfully.');
                     }
 
                     window.location.reload();
