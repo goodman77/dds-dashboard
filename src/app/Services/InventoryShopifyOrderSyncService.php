@@ -310,7 +310,8 @@ class InventoryShopifyOrderSyncService
             }
 
             foreach ($lineQtyBySku as $sku => $soldQty) {
-                $lines[] = $this->processSkuSale($sku, $soldQty, $warnings);
+                // PHP casts numeric string keys (e.g. "36519") to int in arrays.
+                $lines[] = $this->processSkuSale((string) $sku, (int) $soldQty, $warnings);
             }
 
             $updated = count(array_filter($lines, static fn (array $line): bool => ($line['status'] ?? '') === 'updated'));
