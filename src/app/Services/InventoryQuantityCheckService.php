@@ -280,9 +280,205 @@ class InventoryQuantityCheckService
             'qty_lv'              => $this->nullableInt($fresh['qty_lv'] ?? null),
             'qty_brook'           => $this->nullableInt($fresh['qty_brook'] ?? null),
             'qty_coral'           => $this->nullableInt($fresh['qty_coral'] ?? null),
+            'net32_checked_at'    => (string) ($fresh['net32_checked_at'] ?? $update['net32_checked_at'] ?? ''),
             'shopify_qty'         => $shopifyQty,
             'shopify_updated_ids' => $shopifyUpdatedIds,
             ...$this->existsPayload($fresh),
+        ];
+    }
+
+    /**
+     * Download full offer catalogs for every configured Net32 store (sequential).
+     * Used by bulk qty sync so morning/night jobs avoid per-SKU API calls.
+     *
+     * When Net32 ignores pagination (common: ~200 of ~8000+ offers), catalogs_complete
+     * is false and callers must fall back to per-SKU lookups — never treat absence
+     * from a truncated map as "not in Net32".
+     *
+     * @param null|callable(string $message, array<string, mixed> $stats): void $onProgress
+     * @param null|callable(): bool $shouldCancel
+     *
+     * @return array{
+     *     catalogs: array<string, array<string, int>>,
+     *     downloaded: array<string, bool>,
+     *     catalogs_complete: bool,
+     *     store_stats: array<string, array{
+     *         ok: bool,
+     *         pages: int,
+     *         offers: int,
+     *         total_results: int,
+     *         complete: bool,
+     *         pagination_supported: bool,
+     *         error: string|null
+     *     }>,
+     *     errors: list<string>,
+     *     cancelled: bool,
+     *     download_seconds: float
+     * }
+     */
+    public function downloadConfiguredStoreCatalogs(
+        ?callable $onProgress = null,
+        ?callable $shouldCancel = null,
+        ?float $delaySeconds = null,
+    ): array {
+        $started   = microtime(true);
+        $stores    = $this->net32Config()->configuredStoreIds();
+        $catalogs  = [];
+        $downloaded = [];
+        $storeStats = [];
+        $errors    = [];
+        $cancelled = false;
+        $delaySeconds = max(0.0, $delaySeconds ?? (float) $this->net32Config()->requestDelaySeconds);
+
+        foreach ($stores as $store) {
+            if ($shouldCancel !== null && $shouldCancel()) {
+                $cancelled = true;
+                break;
+            }
+
+            $label = Net32Stores::label($store);
+            $downloaded[$store] = false;
+            $catalogs[$store]   = [];
+
+            if ($onProgress !== null) {
+                $onProgress(sprintf('Downloading %s Net32 catalog…', $label), [
+                    'store' => $store,
+                    'phase' => 'download_start',
+                ]);
+            }
+
+            try {
+                $result = $this->productsFor($store)->buildInventoryMap(
+                    200,
+                    static function (
+                        int $page,
+                        int $totalResults,
+                        int $mappedCount,
+                        int $pageReturned,
+                    ) use ($onProgress, $shouldCancel, $store, $label): bool {
+                        if ($shouldCancel !== null && $shouldCancel()) {
+                            return false;
+                        }
+
+                        if ($onProgress !== null) {
+                            $totalPages = $totalResults > 0 ? (int) ceil($totalResults / 200) : 0;
+                            $onProgress(
+                                sprintf(
+                                    'Downloading %s Net32 catalog — page %d%s (%d offers mapped)…',
+                                    $label,
+                                    $page,
+                                    $totalPages > 0 ? '/' . $totalPages : '',
+                                    $mappedCount,
+                                ),
+                                [
+                                    'store'         => $store,
+                                    'phase'         => 'download_page',
+                                    'page'          => $page,
+                                    'total_results' => $totalResults,
+                                    'mapped'        => $mappedCount,
+                                    'page_returned' => $pageReturned,
+                                ],
+                            );
+                        }
+
+                        return true;
+                    },
+                    $delaySeconds,
+                );
+
+                if (! empty($result['cancelled'])) {
+                    $cancelled = true;
+                    $storeStats[$store] = [
+                        'ok'                    => false,
+                        'pages'                 => (int) ($result['pagesFetched'] ?? 0),
+                        'offers'                => count($result['map'] ?? []),
+                        'total_results'         => (int) ($result['totalResults'] ?? 0),
+                        'complete'              => false,
+                        'pagination_supported'  => (bool) ($result['pagination_supported'] ?? false),
+                        'error'                 => 'Cancelled during catalog download.',
+                    ];
+                    break;
+                }
+
+                $map      = is_array($result['map'] ?? null) ? $result['map'] : [];
+                $complete = ! empty($result['complete']);
+                $catalogs[$store]   = $map;
+                $downloaded[$store] = true;
+                $storeStats[$store] = [
+                    'ok'                   => true,
+                    'pages'                => (int) ($result['pagesFetched'] ?? 0),
+                    'offers'               => count($map),
+                    'total_results'        => (int) ($result['totalResults'] ?? 0),
+                    'complete'             => $complete,
+                    'pagination_supported' => (bool) ($result['pagination_supported'] ?? $complete),
+                    'error'                => null,
+                ];
+
+                if ($onProgress !== null) {
+                    $onProgress(
+                        $complete
+                            ? sprintf(
+                                '%s catalog ready: %d offer(s) across %d page(s).',
+                                $label,
+                                count($map),
+                                (int) ($result['pagesFetched'] ?? 0),
+                            )
+                            : sprintf(
+                                '%s catalog incomplete: mapped %d of %d offer(s) — Net32 pagination unsupported; will use per-SKU lookups.',
+                                $label,
+                                count($map),
+                                (int) ($result['totalResults'] ?? 0),
+                            ),
+                        [
+                            'store'    => $store,
+                            'phase'    => 'download_done',
+                            'offers'   => count($map),
+                            'pages'    => (int) ($result['pagesFetched'] ?? 0),
+                            'complete' => $complete,
+                        ],
+                    );
+                }
+            } catch (Net32ApiException $exception) {
+                $message = sprintf('%s catalog download failed: %s', $label, $exception->getMessage());
+                $errors[] = $message;
+                $storeStats[$store] = [
+                    'ok'                   => false,
+                    'pages'                => 0,
+                    'offers'               => 0,
+                    'total_results'        => 0,
+                    'complete'             => false,
+                    'pagination_supported' => false,
+                    'error'                => $exception->getMessage(),
+                ];
+
+                if ($onProgress !== null) {
+                    $onProgress($message, [
+                        'store' => $store,
+                        'phase' => 'download_error',
+                    ]);
+                }
+            }
+        }
+
+        $catalogsComplete = $stores !== []
+            && ! $cancelled
+            && $errors === []
+            && array_reduce(
+                $stores,
+                static fn (bool $carry, string $store): bool => $carry
+                    && ! empty($downloaded[$store])
+                    && ! empty($storeStats[$store]['complete']),
+                true,
+            );
+
+        return [
+            'catalogs'          => $catalogs,
+            'downloaded'        => $downloaded,
+            'catalogs_complete' => $catalogsComplete,
+            'store_stats'       => $storeStats,
+            'errors'            => $errors,
+            'cancelled'         => $cancelled,
+            'download_seconds'  => round(microtime(true) - $started, 2),
         ];
     }
 
@@ -367,6 +563,124 @@ class InventoryQuantityCheckService
                 'quantity'          => $previousQuantity,
                 'previous_quantity' => $previousQuantity,
                 'sku_net32_exists'  => $foundAny,
+            ];
+        }
+
+        return [
+            'ok'                => true,
+            'updated'           => $changed,
+            'missing'           => ! $foundAny,
+            'quantity'          => (int) ($update['quantity'] ?? $previousQuantity),
+            'previous_quantity' => $previousQuantity,
+            'sku_net32_exists'  => $foundAny,
+        ];
+    }
+
+    /**
+     * Apply a live multi-store lookup to one inventory row for batch sync.
+     * Same shape as applyCatalogToRow; does not push Shopify (cron path).
+     *
+     * @param array{
+     *     checked_ok?: bool,
+     *     found_any?: bool,
+     *     checked_at?: string,
+     *     stores?: array<string, array{ok: bool, found: bool, quantity: int|null, error: string|null}>,
+     *     errors?: list<string>
+     * } $lookup
+     *
+     * @return array{
+     *     ok: bool,
+     *     updated: bool,
+     *     missing: bool,
+     *     quantity: int,
+     *     previous_quantity: int,
+     *     sku_net32_exists: bool,
+     *     message?: string
+     * }
+     */
+    public function applyLookupToRowForSync(array $row, array $lookup): array
+    {
+        $rowId            = (int) ($row['id'] ?? 0);
+        $previousQuantity = (int) ($row['quantity'] ?? 0);
+
+        if ($rowId <= 0) {
+            return [
+                'ok'                => false,
+                'updated'           => false,
+                'missing'           => false,
+                'quantity'          => $previousQuantity,
+                'previous_quantity' => $previousQuantity,
+                'sku_net32_exists'  => (bool) ($row['sku_net32_exists'] ?? false),
+                'message'           => 'Inventory row not found.',
+            ];
+        }
+
+        if (! ($lookup['checked_ok'] ?? false)) {
+            return [
+                'ok'                => false,
+                'updated'           => false,
+                'missing'           => false,
+                'quantity'          => $previousQuantity,
+                'previous_quantity' => $previousQuantity,
+                'sku_net32_exists'  => (bool) ($row['sku_net32_exists'] ?? false),
+                'message'           => ($lookup['errors'] ?? []) !== []
+                    ? implode(' ', $lookup['errors'])
+                    : 'Could not check Net32 quantities.',
+            ];
+        }
+
+        $update   = [
+            'net32_checked_at' => (string) ($lookup['checked_at'] ?? date('Y-m-d H:i:s')),
+        ];
+        $foundAny = (bool) ($lookup['found_any'] ?? false);
+        $changed  = false;
+
+        foreach (($lookup['stores'] ?? []) as $store => $storeResult) {
+            if (! ($storeResult['ok'] ?? false)) {
+                continue;
+            }
+
+            $column       = Net32Stores::qtyColumn((string) $store);
+            $existsColumn = Net32Stores::existsColumn((string) $store);
+            $previous     = $this->nullableInt(
+                $row[$column] ?? ($store === Net32Stores::LV ? $previousQuantity : null),
+            );
+            $found = (bool) ($storeResult['found'] ?? false);
+            $next  = $found ? max(0, (int) ($storeResult['quantity'] ?? 0)) : null;
+
+            $update[$column]       = $next;
+            $update[$existsColumn] = $found ? 1 : 0;
+
+            if ($previous !== $next) {
+                $changed = true;
+            }
+
+            $previousExists = $this->nullableBool($row[$existsColumn] ?? null);
+
+            if ($previousExists !== (bool) $update[$existsColumn]) {
+                $changed = true;
+            }
+        }
+
+        if (array_key_exists('qty_lv', $update) && $update['qty_lv'] !== null) {
+            $update['quantity'] = (int) $update['qty_lv'];
+        }
+
+        $update['sku_net32_exists'] = $foundAny ? 1 : 0;
+
+        if ((int) ($row['sku_net32_exists'] ?? -1) !== (int) $update['sku_net32_exists']) {
+            $changed = true;
+        }
+
+        if (! $this->inventory->update($rowId, $update)) {
+            return [
+                'ok'                => false,
+                'updated'           => false,
+                'missing'           => ! $foundAny,
+                'quantity'          => $previousQuantity,
+                'previous_quantity' => $previousQuantity,
+                'sku_net32_exists'  => $foundAny,
+                'message'           => 'Could not save Net32 quantities.',
             ];
         }
 

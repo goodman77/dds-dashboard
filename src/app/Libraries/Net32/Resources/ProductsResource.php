@@ -188,7 +188,7 @@ class ProductsResource
     }
 
     /**
-     * Fetch all offer pages when the API supports page/pageSize query params.
+     * Fetch all offer pages using Net32 cursor pagination (limit + after_vpCode).
      *
      * @param null|callable(int $page, array{items: list<array<string, mixed>>, totalResults: int, totalReturned: int} $pageData, int $collected): bool $onPage
      *
@@ -198,27 +198,28 @@ class ProductsResource
     {
         $allItems     = [];
         $totalResults = 0;
-        $page         = 1;
+        $page         = 0;
         $cancelled    = false;
+        $afterVpCode  = null;
+        $pageSize     = max(1, min(200, $pageSize));
         $delaySeconds = max(0.0, $delaySeconds ?? (float) $this->config->requestDelaySeconds);
+        $maxPages     = 500;
 
         do {
-            $pageData = $this->getOffers([
-                'page'     => $page,
-                'pageSize' => $pageSize,
-            ]);
+            $query = ['limit' => $pageSize];
+
+            if ($afterVpCode !== null && $afterVpCode !== '') {
+                $query['after_vpCode'] = $afterVpCode;
+            }
+
+            $pageData = $this->getOffers($query);
+            $page++;
 
             if ($page === 1) {
                 $totalResults = $pageData['totalResults'];
             }
 
             if ($pageData['items'] === []) {
-                break;
-            }
-
-            $firstMpid = $pageData['items'][0]['mpid'] ?? null;
-
-            if ($page > 1 && $firstMpid !== null && ($allItems[0]['mpid'] ?? null) === $firstMpid) {
                 break;
             }
 
@@ -229,39 +230,172 @@ class ProductsResource
                 break;
             }
 
-            $page++;
+            $lastVpCode = trim((string) ($pageData['items'][count($pageData['items']) - 1]['vpCode'] ?? ''));
+
+            if ($lastVpCode === '' || $lastVpCode === $afterVpCode) {
+                break;
+            }
 
             if ($pageData['totalReturned'] < $pageSize) {
                 break;
             }
 
-            if ($delaySeconds > 0 && $page <= 100 && count($allItems) < $totalResults) {
+            $afterVpCode = $lastVpCode;
+
+            if ($delaySeconds > 0 && $page < $maxPages && ($totalResults === 0 || count($allItems) < $totalResults)) {
                 usleep((int) round($delaySeconds * 1_000_000));
             }
-        } while (! $cancelled && $page <= 100 && count($allItems) < $totalResults);
+        } while (! $cancelled && $page < $maxPages && ($totalResults === 0 || count($allItems) < $totalResults));
 
         return [
             'items'         => $allItems,
             'totalResults'  => $totalResults,
-            'pagesFetched'  => max(0, $page - 1),
+            'pagesFetched'  => $page,
             'cancelled'     => $cancelled,
         ];
     }
 
     /**
-     * @param null|callable(int $page, array{items: list<array<string, mixed>>, totalResults: int, totalReturned: int} $pageData, int $collected): bool $onPage
+     * @param null|callable(int $page, int $totalResults, int $mappedCount, int $pageReturned): bool $onPage
      *
-     * @return array{map: array<string, int>, pagesFetched: int, totalResults: int, cancelled: bool}
+     * @return array{
+     *     map: array<string, int>,
+     *     pagesFetched: int,
+     *     totalResults: int,
+     *     cancelled: bool,
+     *     complete: bool,
+     *     pagination_supported: bool
+     * }
      */
     public function inventoryByVpCode(int $pageSize = 200, ?callable $onPage = null, ?float $delaySeconds = null): array
     {
-        $pageResult = $this->getAllOffers($pageSize, $onPage, $delaySeconds);
+        // Stream pages into the map so shared hosting does not hold the full catalog twice.
+        return $this->buildInventoryMap($pageSize, $onPage, $delaySeconds);
+    }
+
+    /**
+     * Page through products/offers and build a lowercase vpCode => inventory map
+     * without retaining every offer payload in memory.
+     *
+     * Net32 documents cursor pagination via limit + after_vpCode (not page/pageSize).
+     * If the cursor fails to advance we set complete=false so callers can fall back
+     * to per-SKU lookups.
+     *
+     * @param null|callable(int $page, int $totalResults, int $mappedCount, int $pageReturned): bool $onPage
+     *        Return false to cancel.
+     *
+     * @return array{
+     *     map: array<string, int>,
+     *     pagesFetched: int,
+     *     totalResults: int,
+     *     cancelled: bool,
+     *     complete: bool,
+     *     pagination_supported: bool
+     * }
+     */
+    public function buildInventoryMap(int $pageSize = 200, ?callable $onPage = null, ?float $delaySeconds = null): array
+    {
+        $map          = [];
+        $totalResults = 0;
+        $itemsSeen    = 0;
+        $page         = 0;
+        $cancelled    = false;
+        $paginationSupported = true;
+        $afterVpCode  = null;
+        $pageSize     = max(1, min(200, $pageSize));
+        $delaySeconds = max(0.0, $delaySeconds ?? (float) $this->config->requestDelaySeconds);
+        $maxPages     = 500;
+
+        do {
+            $query = ['limit' => $pageSize];
+
+            if ($afterVpCode !== null && $afterVpCode !== '') {
+                $query['after_vpCode'] = $afterVpCode;
+            }
+
+            $pageData = $this->getOffers($query);
+            $page++;
+
+            if ($page === 1) {
+                $totalResults = $pageData['totalResults'];
+            }
+
+            $items = $pageData['items'];
+
+            if ($items === []) {
+                break;
+            }
+
+            $pageFirstVp = trim((string) ($items[0]['vpCode'] ?? ''));
+
+            // Cursor did not advance — stop and treat catalog as incomplete.
+            if ($page > 1 && $afterVpCode !== null && $pageFirstVp !== '' && strcasecmp($pageFirstVp, $afterVpCode) === 0) {
+                $paginationSupported = false;
+                break;
+            }
+
+            $pageCount  = 0;
+            $lastVpCode = '';
+
+            foreach ($items as $item) {
+                if (! is_array($item)) {
+                    continue;
+                }
+
+                $pageCount++;
+                $code = strtolower(trim((string) ($item['vpCode'] ?? '')));
+                $raw  = trim((string) ($item['vpCode'] ?? ''));
+
+                if ($raw !== '') {
+                    $lastVpCode = $raw;
+                }
+
+                if ($code === '') {
+                    continue;
+                }
+
+                $map[$code] = max(0, (int) ($item['inventory'] ?? 0));
+            }
+
+            $itemsSeen += $pageCount;
+            unset($items);
+
+            if ($onPage !== null && $onPage($page, $totalResults, count($map), $pageData['totalReturned']) === false) {
+                $cancelled = true;
+                break;
+            }
+
+            if ($pageData['totalReturned'] < $pageSize || $lastVpCode === '') {
+                break;
+            }
+
+            if ($afterVpCode !== null && strcasecmp($lastVpCode, $afterVpCode) === 0) {
+                $paginationSupported = false;
+                break;
+            }
+
+            $afterVpCode = $lastVpCode;
+
+            if ($delaySeconds > 0 && $page < $maxPages && ($totalResults === 0 || $itemsSeen < $totalResults)) {
+                usleep((int) round($delaySeconds * 1_000_000));
+            }
+        } while (! $cancelled && $page < $maxPages && ($totalResults === 0 || $itemsSeen < $totalResults));
+
+        $complete = ! $cancelled
+            && $paginationSupported
+            && ($totalResults === 0 || count($map) >= (int) floor($totalResults * 0.95));
+
+        if (! $paginationSupported || ($totalResults > count($map) && $page <= 1)) {
+            $complete = false;
+        }
 
         return [
-            'map'          => $this->inventoryMapFromItems($pageResult['items']),
-            'pagesFetched' => $pageResult['pagesFetched'],
-            'totalResults' => $pageResult['totalResults'],
-            'cancelled'    => $pageResult['cancelled'],
+            'map'                  => $map,
+            'pagesFetched'         => $page,
+            'totalResults'         => $totalResults,
+            'cancelled'            => $cancelled,
+            'complete'             => $complete,
+            'pagination_supported' => $paginationSupported,
         ];
     }
 

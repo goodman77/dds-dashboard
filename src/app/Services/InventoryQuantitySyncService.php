@@ -130,16 +130,48 @@ class InventoryQuantitySyncService
         $errors             = [];
         $reportRows         = [];
         $stores             = config('Net32')->configuredStoreIds();
+        $applyStartedAt     = null;
 
-        $delaySeconds = max(0.0, $delaySeconds ?? 0.25);
+        // Bulk jobs use catalog page delay from Net32 config (or explicit override).
+        $catalogDelay = max(0.0, $delaySeconds ?? (float) config('Net32')->requestDelaySeconds);
         $storeLabel   = implode(', ', array_map(
             static fn (string $store): string => Net32Stores::label($store),
             $stores,
         ));
 
+        // Single sheet (panel / one-tab reconcile): per-SKU lookups — faster than a full
+        // catalog download for small scopes. All sheets / morning-night cron: catalog pages.
+        if ($scope !== self::ALL_SHEETS) {
+            if ($this->showProgress) {
+                CLI::write(sprintf(
+                    '%s: per-SKU Net32 sync for %d unique SKU(s) / %d row(s) against %s...',
+                    $scopeLabel,
+                    $total,
+                    $rowTotal,
+                    $storeLabel !== '' ? $storeLabel : 'Net32',
+                ), 'cyan');
+            }
+
+            return $this->syncRowsPerSkuFromNet32(
+                $groups,
+                $scope,
+                $scopeLabel,
+                $total,
+                $rowTotal,
+                $catalogDelay,
+                $jobId,
+                $logId,
+                $pipelineImportJobId,
+                $withReport,
+                [],
+                null,
+                [],
+            );
+        }
+
         if ($this->showProgress) {
             CLI::write(sprintf(
-                '%s: checking %d unique SKU(s) across %d row(s) against %s...',
+                '%s: bulk Net32 catalog sync for %d unique SKU(s) / %d row(s) against %s...',
                 $scopeLabel,
                 $total,
                 $rowTotal,
@@ -152,10 +184,10 @@ class InventoryQuantitySyncService
             $logId,
             $pipelineImportJobId,
             0,
-            $total,
+            max(1, $total),
             $scope,
             sprintf(
-                'Checking %s for %d unique SKU(s) / %d row(s) (%s)...',
+                'Downloading %s catalogs for %d unique SKU(s) / %d row(s) (%s)...',
                 $storeLabel !== '' ? $storeLabel : 'Net32',
                 $total,
                 $rowTotal,
@@ -163,14 +195,103 @@ class InventoryQuantitySyncService
             ),
         );
 
+        $catalogDownload = $this->quantityCheck->downloadConfiguredStoreCatalogs(
+            function (string $message, array $stats = []) use (
+                $jobId,
+                $logId,
+                $pipelineImportJobId,
+                $total,
+                $scope,
+                $rowTotal,
+            ): void {
+                $this->progressLine($message, 'yellow');
+                $this->reportProgress(
+                    $jobId,
+                    $logId,
+                    $pipelineImportJobId,
+                    0,
+                    max(1, $total),
+                    $scope,
+                    $message,
+                    [
+                        'processed' => 0,
+                        'updated'   => 0,
+                        'unchanged' => 0,
+                        'missing'   => 0,
+                        'row_total' => $rowTotal,
+                        'catalog'   => $stats,
+                    ],
+                );
+            },
+            fn (): bool => $this->isSyncCancelled($jobId, $pipelineImportJobId),
+            $catalogDelay,
+        );
+
+        if (! empty($catalogDownload['cancelled'])) {
+            return $this->cancelledResult($scope, $total, 0, 0, 0, 0, $catalogDownload['errors'] ?? []);
+        }
+
+        $catalogs   = is_array($catalogDownload['catalogs'] ?? null) ? $catalogDownload['catalogs'] : [];
+        $downloaded = is_array($catalogDownload['downloaded'] ?? null) ? $catalogDownload['downloaded'] : [];
+        $storeStats = is_array($catalogDownload['store_stats'] ?? null) ? $catalogDownload['store_stats'] : [];
+        $errors     = array_values(array_filter(array_map(
+            static fn ($error): string => is_string($error) ? trim($error) : '',
+            $catalogDownload['errors'] ?? [],
+        )));
+        $catalogsComplete = ! empty($catalogDownload['catalogs_complete']);
+        $downloadSeconds  = $catalogDownload['download_seconds'] ?? null;
+
+        // Truncated catalogs must not drive "missing" — fall back to paced per-SKU lookups.
+        if (! $catalogsComplete) {
+            $reason = $errors !== []
+                ? 'Catalog download incomplete (' . implode(' ', array_slice($errors, 0, 2)) . ').'
+                : 'Net32 offers list pagination is unsupported (partial catalog).';
+
+            $this->progressLine(
+                $reason . ' Falling back to per-SKU Net32 lookups…',
+                'yellow',
+            );
+
+            return $this->syncRowsPerSkuFromNet32(
+                $groups,
+                $scope,
+                $scopeLabel,
+                $total,
+                $rowTotal,
+                $catalogDelay,
+                $jobId,
+                $logId,
+                $pipelineImportJobId,
+                $withReport,
+                $storeStats,
+                $downloadSeconds,
+                $errors,
+            );
+        }
+
+        $checkedAt      = date('Y-m-d H:i:s');
+        $applyStartedAt = microtime(true);
+
+        $this->progressLine(sprintf(
+            'Applying catalog quantities to %d unique SKU(s)...',
+            $total,
+        ), 'cyan');
+
         foreach ($groups as $group) {
             if ($this->isSyncCancelled($jobId, $pipelineImportJobId)) {
-                return $this->cancelledResult($scope, $total, $processed, $updated, $unchanged, $missing, $errors);
+                return $this->cancelledResult(
+                    $scope,
+                    $total,
+                    $processed,
+                    $updated,
+                    $unchanged,
+                    $missing,
+                    $errors,
+                );
             }
 
-            $sku      = (string) $group['sku'];
+            $sku       = (string) $group['sku'];
             $groupRows = $group['rows'];
-            $lookup    = $this->quantityCheck->lookupSkuAcrossStores($sku);
             $processed++;
 
             $skuLabel = count($groupRows) > 1
@@ -184,28 +305,22 @@ class InventoryQuantitySyncService
             $sampleResult   = null;
 
             foreach ($groupRows as $row) {
-                $result       = $this->quantityCheck->applyStoreLookupToRow($row, $lookup);
+                $result       = $this->quantityCheck->applyCatalogToRow($row, $catalogs, $downloaded, $checkedAt);
                 $sampleResult ??= $result;
                 $rowStatus    = 'unchanged';
 
-                if (($lookup['checked_ok'] ?? false) && ! ($lookup['found_any'] ?? false)) {
+                if (! ($result['ok'] ?? false)) {
+                    $groupErrors++;
+                    $rowStatus = 'error';
+
+                    if ($groupErrors === 1) {
+                        $errors[] = sprintf('SKU %s: could not save Net32 quantities.', $sku);
+                    }
+                } elseif (! empty($result['missing'])) {
                     $groupMissing++;
                     $missing++;
                     $rowStatus = 'missing';
-                } elseif (! ($lookup['checked_ok'] ?? false) || (
-                    ! ($result['ok'] ?? false) && ($lookup['found_any'] ?? false)
-                )) {
-                    // API failure, or DB save failure after a successful lookup.
-                    $groupErrors++;
-                    $rowStatus = 'error';
-                    if ($groupErrors === 1) {
-                        $errors[] = sprintf(
-                            'SKU %s: %s',
-                            $sku,
-                            $result['message'] ?? 'Net32 check failed.',
-                        );
-                    }
-                } elseif ((int) ($result['quantity'] ?? 0) !== (int) ($result['previous_quantity'] ?? $row['quantity'] ?? 0)) {
+                } elseif (! empty($result['updated'])) {
                     $groupUpdated++;
                     $updated++;
                     $rowStatus = 'updated';
@@ -215,62 +330,269 @@ class InventoryQuantitySyncService
                 }
 
                 if ($withReport) {
-                    $storesData = is_array($lookup['stores'] ?? null) ? $lookup['stores'] : [];
+                    $skuKey = strtolower(trim($sku));
                     $reportRows[] = [
                         $rowStatus,
                         $sku,
                         (string) ($row['sheet_name'] ?? $scope),
                         (string) ($row['rack'] ?? ''),
                         (string) ($row['bin'] ?? ''),
-                        $this->storeQtyForReport($storesData, 'lv'),
-                        $this->storeQtyForReport($storesData, 'brook'),
-                        $this->storeQtyForReport($storesData, 'coral'),
+                        $this->catalogQtyForReport($catalogs, $downloaded, 'lv', $skuKey),
+                        $this->catalogQtyForReport($catalogs, $downloaded, 'brook', $skuKey),
+                        $this->catalogQtyForReport($catalogs, $downloaded, 'coral', $skuKey),
                         (string) ((int) ($result['previous_quantity'] ?? $row['quantity'] ?? 0)),
                         array_key_exists('quantity', $result) ? (string) ((int) $result['quantity']) : '',
-                        (string) ($result['message'] ?? ''),
+                        $rowStatus === 'missing'
+                            ? 'Not found in downloaded Net32 catalogs.'
+                            : ($rowStatus === 'error' ? 'Could not save Net32 quantities.' : ''),
                     ];
                 }
             }
 
-            if ($groupMissing > 0 && $groupUpdated === 0 && $groupUnchanged === 0 && $groupErrors === 0) {
-                $this->progressLine(sprintf(
-                    '[%d/%d] %s — not found in Net32',
+            $this->emitSkuProgress(
+                $processed,
+                $total,
+                $skuLabel,
+                $groupUpdated,
+                $groupUnchanged,
+                $groupMissing,
+                $groupErrors,
+                $sampleResult,
+                $updated,
+                $unchanged,
+                $missing,
+            );
+
+            // Catalog apply is fast — throttle DB progress writes on large runs.
+            if ($this->shouldReportSkuProgress($processed, $total)) {
+                $this->reportProgress(
+                    $jobId,
+                    $logId,
+                    $pipelineImportJobId,
                     $processed,
                     $total,
-                    $skuLabel,
-                ), 'yellow');
-            } elseif ($groupErrors > 0 && $groupUpdated === 0 && $groupUnchanged === 0 && $groupMissing === 0) {
-                $this->progressLine(sprintf(
-                    '[%d/%d] %s — error: %s',
-                    $processed,
-                    $total,
-                    $skuLabel,
-                    $sampleResult['message'] ?? 'Net32 check failed.',
-                ), 'red');
-            } elseif ($groupUpdated > 0) {
-                $this->progressLine(sprintf(
-                    '[%d/%d] %s — updated %d row(s)%s',
-                    $processed,
-                    $total,
-                    $skuLabel,
-                    $groupUpdated,
-                    $sampleResult !== null
-                        ? sprintf(
-                            ' (%s → %s)',
-                            number_format((int) ($sampleResult['previous_quantity'] ?? 0)),
-                            number_format((int) ($sampleResult['quantity'] ?? 0)),
-                        )
-                        : '',
-                ), 'green');
-            } else {
-                $this->progressLine(sprintf(
-                    '[%d/%d] %s — %s',
-                    $processed,
-                    $total,
-                    $skuLabel,
-                    $sampleResult['message'] ?? 'quantity confirmed',
-                ), 'light_gray');
+                    $scope,
+                    sprintf(
+                        'Applied Net32 catalogs to %d of %d unique SKUs (%s) — updated %d, unchanged %d, not in Net32 %d.',
+                        $processed,
+                        $total,
+                        $scopeLabel,
+                        $updated,
+                        $unchanged,
+                        $missing,
+                    ),
+                    [
+                        'processed' => $processed,
+                        'updated'   => $updated,
+                        'unchanged' => $unchanged,
+                        'missing'   => $missing,
+                        'errors'    => $errors,
+                        'row_total' => $rowTotal,
+                    ],
+                );
             }
+        }
+
+        $applySeconds = round(microtime(true) - $applyStartedAt, 2);
+        $report       = $this->writeQtySyncReport(
+            $withReport,
+            $reportRows,
+            $jobId,
+            $pipelineImportJobId,
+        );
+
+        return [
+            'sheet_name'       => $scope,
+            'total'            => $total,
+            'processed'        => $processed,
+            'updated'          => $updated,
+            'unchanged'        => $unchanged,
+            'missing'          => $missing,
+            'errors'           => $errors,
+            'row_total'        => $rowTotal,
+            'with_report'      => $withReport,
+            'report_file'      => $report['report_file'],
+            'report_filename'  => $report['report_filename'],
+            'bulk'             => true,
+            'sync_mode'        => 'catalog',
+            'store_stats'      => $storeStats,
+            'download_seconds' => $downloadSeconds,
+            'apply_seconds'    => $applySeconds,
+        ];
+    }
+
+    /**
+     * Per-SKU Net32 lookups (stores in parallel per SKU, delay between SKUs).
+     * Used when bulk catalog download is incomplete / pagination unsupported.
+     *
+     * @param list<array{sku: string, rows: list<array<string, mixed>>}> $groups
+     * @param list<string> $seedErrors
+     * @param array<string, mixed> $storeStats
+     *
+     * @return array<string, mixed>
+     */
+    private function syncRowsPerSkuFromNet32(
+        array $groups,
+        string $scope,
+        string $scopeLabel,
+        int $total,
+        int $rowTotal,
+        float $delaySeconds,
+        ?int $jobId,
+        ?int $logId,
+        ?int $pipelineImportJobId,
+        bool $withReport,
+        array $storeStats,
+        mixed $downloadSeconds,
+        array $seedErrors = [],
+    ): array {
+        $processed  = 0;
+        $updated    = 0;
+        $unchanged  = 0;
+        $missing    = 0;
+        $errors     = $seedErrors;
+        $reportRows = [];
+        $startedAt  = microtime(true);
+
+        $this->progressLine(sprintf(
+            'Per-SKU Net32 sync for %d unique SKU(s) (%.1fs delay between SKUs)...',
+            $total,
+            $delaySeconds,
+        ), 'cyan');
+
+        $this->reportProgress(
+            $jobId,
+            $logId,
+            $pipelineImportJobId,
+            0,
+            max(1, $total),
+            $scope,
+            sprintf(
+                'Per-SKU Net32 lookups for %d unique SKU(s) / %d row(s) (%s)...',
+                $total,
+                $rowTotal,
+                $scopeLabel,
+            ),
+        );
+
+        foreach ($groups as $group) {
+            if ($this->isSyncCancelled($jobId, $pipelineImportJobId)) {
+                return $this->cancelledResult(
+                    $scope,
+                    $total,
+                    $processed,
+                    $updated,
+                    $unchanged,
+                    $missing,
+                    $errors,
+                );
+            }
+
+            $sku       = (string) $group['sku'];
+            $groupRows = $group['rows'];
+            $processed++;
+
+            $skuLabel = count($groupRows) > 1
+                ? sprintf('%s (%d rows)', $sku, count($groupRows))
+                : $sku;
+
+            // Report before the API call so the panel leaves 0% while waiting on 429 retries.
+            $this->reportProgress(
+                $jobId,
+                $logId,
+                $pipelineImportJobId,
+                $processed,
+                $total,
+                $scope,
+                sprintf(
+                    'Checking Net32 SKU %d of %d (%s): %s…',
+                    $processed,
+                    $total,
+                    $scopeLabel,
+                    $skuLabel,
+                ),
+                [
+                    'processed' => $processed,
+                    'updated'   => $updated,
+                    'unchanged' => $unchanged,
+                    'missing'   => $missing,
+                    'errors'    => $errors,
+                    'row_total' => $rowTotal,
+                    'sync_mode' => 'per_sku',
+                ],
+            );
+
+            $lookup         = $this->quantityCheck->lookupSkuAcrossStores($sku);
+            $groupUpdated   = 0;
+            $groupUnchanged = 0;
+            $groupMissing   = 0;
+            $groupErrors    = 0;
+            $sampleResult   = null;
+
+            foreach ($groupRows as $row) {
+                $result       = $this->quantityCheck->applyLookupToRowForSync($row, $lookup);
+                $sampleResult ??= $result;
+                $rowStatus    = 'unchanged';
+
+                if (! ($result['ok'] ?? false)) {
+                    $groupErrors++;
+                    $rowStatus = 'error';
+
+                    if ($groupErrors === 1) {
+                        $errors[] = sprintf(
+                            'SKU %s: %s',
+                            $sku,
+                            (string) ($result['message'] ?? 'could not save Net32 quantities.'),
+                        );
+                    }
+                } elseif (! empty($result['missing'])) {
+                    $groupMissing++;
+                    $missing++;
+                    $rowStatus = 'missing';
+                } elseif (! empty($result['updated'])) {
+                    $groupUpdated++;
+                    $updated++;
+                    $rowStatus = 'updated';
+                } else {
+                    $groupUnchanged++;
+                    $unchanged++;
+                }
+
+                if ($withReport) {
+                    $stores = is_array($lookup['stores'] ?? null) ? $lookup['stores'] : [];
+                    $reportRows[] = [
+                        $rowStatus,
+                        $sku,
+                        (string) ($row['sheet_name'] ?? $scope),
+                        (string) ($row['rack'] ?? ''),
+                        (string) ($row['bin'] ?? ''),
+                        $this->liveQtyForReport($stores, 'lv'),
+                        $this->liveQtyForReport($stores, 'brook'),
+                        $this->liveQtyForReport($stores, 'coral'),
+                        (string) ((int) ($result['previous_quantity'] ?? $row['quantity'] ?? 0)),
+                        array_key_exists('quantity', $result) ? (string) ((int) $result['quantity']) : '',
+                        $rowStatus === 'missing'
+                            ? 'Not found in Net32.'
+                            : ($rowStatus === 'error'
+                                ? (string) ($result['message'] ?? 'Could not save Net32 quantities.')
+                                : ''),
+                    ];
+                }
+            }
+
+            $this->emitSkuProgress(
+                $processed,
+                $total,
+                $skuLabel,
+                $groupUpdated,
+                $groupUnchanged,
+                $groupMissing,
+                $groupErrors,
+                $sampleResult,
+                $updated,
+                $unchanged,
+                $missing,
+            );
 
             $this->reportProgress(
                 $jobId,
@@ -280,11 +602,10 @@ class InventoryQuantitySyncService
                 $total,
                 $scope,
                 sprintf(
-                    'Checked %d of %d unique SKUs (%s) on %s — rows updated %d, unchanged %d, not in Net32 %d.',
+                    'Checked %d of %d unique SKUs in Net32 (%s) — updated %d, unchanged %d, not in Net32 %d.',
                     $processed,
                     $total,
                     $scopeLabel,
-                    $storeLabel !== '' ? $storeLabel : 'Net32',
                     $updated,
                     $unchanged,
                     $missing,
@@ -296,6 +617,7 @@ class InventoryQuantitySyncService
                     'missing'   => $missing,
                     'errors'    => $errors,
                     'row_total' => $rowTotal,
+                    'sync_mode' => 'per_sku',
                 ],
             );
 
@@ -304,63 +626,172 @@ class InventoryQuantitySyncService
             }
         }
 
-        $report = ['report_file' => null, 'report_filename' => null];
-
-        if ($withReport) {
-            $report = (new \App\Libraries\InventoryCsvReportWriter())->write(
-                'net32-qty-sync',
-                'net32-qty-sync',
-                'job-' . ($jobId ?? $pipelineImportJobId ?? 'manual') . '-' . date('Ymd-His'),
-                [
-                    'status',
-                    'sku',
-                    'sheet_name',
-                    'rack',
-                    'bin',
-                    'qty_lv',
-                    'qty_brook',
-                    'qty_coral',
-                    'previous_qty',
-                    'new_qty',
-                    'notes',
-                ],
-                $reportRows,
-            );
-        }
+        $applySeconds = round(microtime(true) - $startedAt, 2);
+        $report       = $this->writeQtySyncReport(
+            $withReport,
+            $reportRows,
+            $jobId,
+            $pipelineImportJobId,
+        );
 
         return [
-            'sheet_name'      => $scope,
-            'total'           => $total,
-            'processed'       => $processed,
-            'updated'         => $updated,
-            'unchanged'       => $unchanged,
-            'missing'         => $missing,
-            'errors'          => $errors,
-            'row_total'       => $rowTotal,
-            'with_report'     => $withReport,
-            'report_file'     => $report['report_file'],
-            'report_filename' => $report['report_filename'],
+            'sheet_name'       => $scope,
+            'total'            => $total,
+            'processed'        => $processed,
+            'updated'          => $updated,
+            'unchanged'        => $unchanged,
+            'missing'          => $missing,
+            'errors'           => $errors,
+            'row_total'        => $rowTotal,
+            'with_report'      => $withReport,
+            'report_file'      => $report['report_file'],
+            'report_filename'  => $report['report_filename'],
+            'bulk'             => true,
+            'sync_mode'        => 'per_sku',
+            'store_stats'      => $storeStats,
+            'download_seconds' => $downloadSeconds,
+            'apply_seconds'    => $applySeconds,
         ];
     }
 
     /**
-     * @param array<string, mixed> $storesData
+     * @param array<string, array{ok?: bool, found?: bool, quantity?: int|null}> $stores
      */
-    private function storeQtyForReport(array $storesData, string $store): string
+    private function liveQtyForReport(array $stores, string $store): string
     {
-        $entry = $storesData[$store] ?? null;
+        $result = $stores[$store] ?? null;
 
-        if (! is_array($entry)) {
+        if (! is_array($result) || empty($result['ok']) || empty($result['found'])) {
             return '';
         }
 
-        if (empty($entry['found'])) {
+        return (string) ((int) ($result['quantity'] ?? 0));
+    }
+
+    /**
+     * @param array{previous_quantity?: int, quantity?: int}|null $sampleResult
+     */
+    private function emitSkuProgress(
+        int $processed,
+        int $total,
+        string $skuLabel,
+        int $groupUpdated,
+        int $groupUnchanged,
+        int $groupMissing,
+        int $groupErrors,
+        ?array $sampleResult,
+        int $updated,
+        int $unchanged,
+        int $missing,
+    ): void {
+        if ($groupMissing > 0 && $groupUpdated === 0 && $groupUnchanged === 0 && $groupErrors === 0) {
+            $this->progressLine(sprintf(
+                '[%d/%d] %s — not found in Net32',
+                $processed,
+                $total,
+                $skuLabel,
+            ), 'yellow');
+
+            return;
+        }
+
+        if ($groupErrors > 0 && $groupUpdated === 0 && $groupUnchanged === 0 && $groupMissing === 0) {
+            $this->progressLine(sprintf(
+                '[%d/%d] %s — error saving quantities',
+                $processed,
+                $total,
+                $skuLabel,
+            ), 'red');
+
+            return;
+        }
+
+        if ($groupUpdated > 0) {
+            $this->progressLine(sprintf(
+                '[%d/%d] %s — updated %d row(s)%s',
+                $processed,
+                $total,
+                $skuLabel,
+                $groupUpdated,
+                $sampleResult !== null
+                    ? sprintf(
+                        ' (%s → %s)',
+                        number_format((int) ($sampleResult['previous_quantity'] ?? 0)),
+                        number_format((int) ($sampleResult['quantity'] ?? 0)),
+                    )
+                    : '',
+            ), 'green');
+
+            return;
+        }
+
+        if ($this->showProgress && ($processed % 100 === 0 || $processed === $total)) {
+            $this->progressLine(sprintf(
+                '[%d/%d] applied… (updated %d, unchanged %d, missing %d)',
+                $processed,
+                $total,
+                $updated,
+                $unchanged,
+                $missing,
+            ), 'light_gray');
+        }
+    }
+
+    /**
+     * @param list<list<string>> $reportRows
+     *
+     * @return array{report_file: string|null, report_filename: string|null}
+     */
+    private function writeQtySyncReport(
+        bool $withReport,
+        array $reportRows,
+        ?int $jobId,
+        ?int $pipelineImportJobId,
+    ): array {
+        if (! $withReport) {
+            return ['report_file' => null, 'report_filename' => null];
+        }
+
+        return (new \App\Libraries\InventoryCsvReportWriter())->write(
+            'net32-qty-sync',
+            'net32-qty-sync',
+            'job-' . ($jobId ?? $pipelineImportJobId ?? 'manual') . '-' . date('Ymd-His'),
+            [
+                'status',
+                'sku',
+                'sheet_name',
+                'rack',
+                'bin',
+                'qty_lv',
+                'qty_brook',
+                'qty_coral',
+                'previous_qty',
+                'new_qty',
+                'notes',
+            ],
+            $reportRows,
+        );
+    }
+
+    /**
+     * @param array<string, array<string, int>> $catalogs
+     * @param array<string, bool> $downloaded
+     */
+    private function catalogQtyForReport(
+        array $catalogs,
+        array $downloaded,
+        string $store,
+        string $skuKey,
+    ): string {
+        if (empty($downloaded[$store])) {
             return '';
         }
 
-        return array_key_exists('quantity', $entry) && $entry['quantity'] !== null
-            ? (string) ((int) $entry['quantity'])
-            : '';
+        if (! array_key_exists($skuKey, $catalogs[$store] ?? [])) {
+            return '';
+        }
+
+        return (string) ((int) $catalogs[$store][$skuKey]);
     }
 
     /**
@@ -493,6 +924,22 @@ class InventoryQuantitySyncService
     private function formatScopeLabel(string $scope): string
     {
         return $scope === self::ALL_SHEETS ? 'All sheets' : 'Sheet "' . $scope . '"';
+    }
+
+    /**
+     * How often to push progress during fast catalog apply (per-SKU reports every SKU).
+     */
+    private function shouldReportSkuProgress(int $processed, int $total): bool
+    {
+        if ($processed === $total || $processed <= 1) {
+            return true;
+        }
+
+        if ($total <= 50) {
+            return true;
+        }
+
+        return $processed % 10 === 0;
     }
 
     private function progressLine(string $message, string $color = 'white'): void

@@ -441,6 +441,43 @@ class ActivityLogService
             $result['missing'] ?? 0,
         );
 
+        if (! empty($result['bulk'])) {
+            $downloadSeconds = $result['download_seconds'] ?? null;
+            $applySeconds    = $result['apply_seconds'] ?? null;
+            $syncMode        = (string) ($result['sync_mode'] ?? 'catalog');
+            $parts           = [];
+
+            if ($downloadSeconds !== null) {
+                $parts[] = sprintf('catalog %.1fs', (float) $downloadSeconds);
+            }
+
+            if ($applySeconds !== null) {
+                $parts[] = sprintf(
+                    '%s %.1fs',
+                    $syncMode === 'per_sku' ? 'per-SKU' : 'apply',
+                    (float) $applySeconds,
+                );
+            }
+
+            if ($syncMode === 'per_sku') {
+                // Single-sheet jobs choose per-SKU on purpose (no catalog download).
+                // All-sheets may fall back after a partial catalog (download_seconds set).
+                if ($downloadSeconds !== null) {
+                    $message .= $parts !== []
+                        ? ' Per-SKU fallback (' . implode(', ', $parts) . ').'
+                        : ' Per-SKU fallback (Net32 catalog incomplete).';
+                } elseif ($applySeconds !== null) {
+                    $message .= sprintf(' Per-SKU sync (%.1fs).', (float) $applySeconds);
+                } else {
+                    $message .= ' Per-SKU sync.';
+                }
+            } elseif ($parts !== []) {
+                $message .= ' Bulk sync (' . implode(', ', $parts) . ').';
+            } else {
+                $message .= ' Bulk catalog sync.';
+            }
+        }
+
         $errors = $result['errors'] ?? [];
 
         if ($errors !== []) {

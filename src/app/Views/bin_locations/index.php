@@ -598,6 +598,32 @@
                         .net32-chip.is-split.is-editing .net32-chip-label {
                             display: none;
                         }
+                        .net32-badge-wrap {
+                            display: flex;
+                            flex-direction: column;
+                            align-items: flex-start;
+                            gap: 0.3rem;
+                            min-width: 11rem;
+                        }
+                        .net32-checked-at {
+                            line-height: 1.2;
+                            font-size: 0.72rem;
+                            white-space: nowrap;
+                        }
+                        .net32-checked-at.is-unchecked {
+                            font-style: italic;
+                        }
+                        .net32-checked-at.is-busy {
+                            color: #9a6700;
+                            font-style: normal;
+                            font-weight: 600;
+                        }
+                        tr.is-net32-busy {
+                            background-color: rgba(255, 193, 7, 0.12);
+                        }
+                        tr.is-net32-busy td.inventory-net32 {
+                            position: relative;
+                        }
                         td.inventory-net32 {
                             max-width: 16rem;
                             white-space: normal;
@@ -1772,6 +1798,76 @@ window.addEventListener('pageshow', function (event) {
         updateNet32StoreChip(row, 'lv', data.qty_lv, data.net32_exists_lv);
         updateNet32StoreChip(row, 'brook', data.qty_brook, data.net32_exists_brook);
         updateNet32StoreChip(row, 'coral', data.qty_coral, data.net32_exists_coral);
+        updateNet32CheckedAt(row, data.net32_checked_at || null, false);
+    }
+
+    function formatNet32CheckedAt(value) {
+        const raw = String(value || '').trim();
+
+        if (!raw) {
+            return { label: 'Not checked yet', title: 'Net32 qty has not been checked for this row yet', unchecked: true };
+        }
+
+        // DB timestamps are UTC; always show Pacific.
+        const normalized = raw.includes('T') ? raw : raw.replace(' ', 'T');
+        const utcIso = /Z$|[+-]\d{2}:?\d{2}$/.test(normalized) ? normalized : (normalized + 'Z');
+        const date = new Date(utcIso);
+
+        if (Number.isNaN(date.getTime())) {
+            return { label: 'Checked ' + raw, title: 'Last Net32 qty check (UTC): ' + raw, unchecked: false };
+        }
+
+        const label = 'Checked ' + date.toLocaleString('en-US', {
+            timeZone: 'America/Los_Angeles',
+            month: 'short',
+            day: 'numeric',
+            hour: 'numeric',
+            minute: '2-digit',
+            timeZoneName: 'short',
+        });
+
+        return {
+            label: label,
+            title: 'Last Net32 qty check: ' + label + ' (stored UTC ' + raw + ')',
+            unchecked: false,
+        };
+    }
+
+    function updateNet32CheckedAt(row, checkedAt, busy) {
+        const el = row?.querySelector?.('[data-net32-checked-at]');
+
+        if (!el) {
+            return;
+        }
+
+        if (busy) {
+            el.classList.add('is-busy');
+            el.classList.remove('is-unchecked');
+            el.textContent = 'Checking Net32…';
+            el.title = 'Net32 quantity check in progress for this row';
+
+            return;
+        }
+
+        el.classList.remove('is-busy');
+        const formatted = formatNet32CheckedAt(checkedAt);
+        el.textContent = formatted.label;
+        el.title = formatted.title;
+        el.classList.toggle('is-unchecked', !!formatted.unchecked);
+
+        if (checkedAt) {
+            el.dataset.checkedAt = String(checkedAt);
+        }
+    }
+
+    function setNet32RowBusy(row, busy) {
+        if (!row) {
+            return;
+        }
+
+        row.classList.toggle('is-net32-busy', !!busy);
+        updateNet32CheckedAt(row, row.querySelector('[data-net32-checked-at]')?.dataset?.checkedAt || '', !!busy);
+        setRowChipsDisabled(row, !!busy);
     }
 
     function showCheckQtyFeedback(button, message, isError) {
@@ -1979,6 +2075,8 @@ window.addEventListener('pageshow', function (event) {
             const originalHtml = button.innerHTML;
             button.disabled = true;
             button.innerHTML = '<span class="spinner-border spinner-border-sm" role="status" aria-hidden="true"></span>';
+            setNet32RowBusy(row, true);
+            showRowProcessing(row, 'Checking Net32…');
 
             fetch(checkUrl, {
                 method: 'POST',
@@ -2015,6 +2113,7 @@ window.addEventListener('pageshow', function (event) {
                     showCheckQtyFeedback(button, 'Could not check quantity. Try again.', true);
                 })
                 .finally(function () {
+                    setNet32RowBusy(row, false);
                     button.disabled = false;
                     button.innerHTML = originalHtml;
                 });

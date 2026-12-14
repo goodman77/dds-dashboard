@@ -30,6 +30,13 @@ class InventoryReconcileFromSheetsService
     /** @var list<list<string>> */
     private array $reportRows = [];
 
+    /** @var array<string, int>|null lowercase vpCode => LV inventory */
+    private ?array $lvOfferQtyBySku = null;
+
+    private bool $lvOfferCatalogComplete = false;
+
+    private bool $lvOfferCatalogAttempted = false;
+
     public function __construct(
         private readonly GoogleSheetsClient $sheets,
         private readonly InventoryModel $inventory,
@@ -69,6 +76,9 @@ class InventoryReconcileFromSheetsService
         $syncedAt           = date('Y-m-d H:i:s');
         $this->lastJobPollScanned = 0;
         $this->lastJobPollAt      = 0.0;
+        $this->lvOfferQtyBySku        = null;
+        $this->lvOfferCatalogComplete = false;
+        $this->lvOfferCatalogAttempted = false;
 
         $added      = 0;
         $updated    = 0;
@@ -533,10 +543,9 @@ class InventoryReconcileFromSheetsService
         $sku = $entry['sku'];
 
         $this->progressLine($prefix . 'checking Net32...', 'white');
-        $this->sleepBetweenRequests($delaySeconds);
 
         try {
-            $offer = $this->products->findOfferByVpCode($sku);
+            $offer = $this->resolveNewSkuOffer($sku, $delaySeconds, $prefix);
         } catch (Net32ApiException $exception) {
             $message = sprintf('SKU %s: %s', $sku, $exception->getMessage());
             $errors[] = $message;
@@ -583,6 +592,105 @@ class InventoryReconcileFromSheetsService
         $this->progressLine($prefix . 'failed to save to database.', 'red');
 
         return 'failed';
+    }
+
+    /**
+     * Resolve a brand-new sheet SKU against Net32.
+     * Prefers one LV catalog download (limit + after_vpCode) so hundreds of
+     * "not in Net32" skips do not each pay a live API call + delay.
+     *
+     * @return array{vpCode: string, name: string, description: string, quantity: int}|null
+     */
+    private function resolveNewSkuOffer(string $sku, float $delaySeconds, string $prefix): ?array
+    {
+        $sku = trim($sku);
+        $key = strtolower($sku);
+
+        if ($key === '') {
+            return null;
+        }
+
+        if (! $this->lvOfferCatalogAttempted) {
+            $this->loadLvOfferCatalog($delaySeconds, $prefix);
+        }
+
+        if ($this->lvOfferQtyBySku !== null && array_key_exists($key, $this->lvOfferQtyBySku)) {
+            return [
+                'vpCode'      => $sku,
+                'name'        => $sku,
+                'description' => '',
+                'quantity'    => max(0, (int) $this->lvOfferQtyBySku[$key]),
+            ];
+        }
+
+        // Complete catalog + miss => definitely not sellable on LV.
+        if ($this->lvOfferCatalogComplete) {
+            return null;
+        }
+
+        // Incomplete catalog: fall back to live per-SKU lookup.
+        $this->sleepBetweenRequests($delaySeconds);
+
+        return $this->products->findOfferByVpCode($sku);
+    }
+
+    private function loadLvOfferCatalog(float $delaySeconds, string $prefix): void
+    {
+        $this->lvOfferCatalogAttempted = true;
+        $this->lvOfferQtyBySku         = [];
+        $this->lvOfferCatalogComplete  = false;
+
+        $this->progressLine(
+            $prefix . 'downloading LV Net32 catalog for new-SKU checks…',
+            'yellow',
+        );
+
+        try {
+            $result = $this->products->buildInventoryMap(
+                200,
+                function (int $page, int $totalResults, int $mappedCount, int $_pageReturned) use ($prefix): bool {
+                    $this->progressLine(sprintf(
+                        '%sLV catalog page %d — %d offers mapped (of %d)…',
+                        $prefix,
+                        $page,
+                        $mappedCount,
+                        $totalResults,
+                    ), 'yellow');
+
+                    return true;
+                },
+                $delaySeconds,
+            );
+        } catch (Net32ApiException $exception) {
+            $this->progressLine(
+                $prefix . 'LV catalog download failed; falling back to per-SKU Net32 checks: ' . $exception->getMessage(),
+                'yellow',
+            );
+            $this->lvOfferQtyBySku        = null;
+            $this->lvOfferCatalogComplete = false;
+
+            return;
+        }
+
+        $this->lvOfferQtyBySku        = is_array($result['map'] ?? null) ? $result['map'] : [];
+        $this->lvOfferCatalogComplete = ! empty($result['complete']);
+
+        if ($this->lvOfferCatalogComplete) {
+            $this->progressLine(sprintf(
+                '%sLV catalog ready: %d offer(s). New SKUs will be checked locally.',
+                $prefix,
+                count($this->lvOfferQtyBySku),
+            ), 'green');
+
+            return;
+        }
+
+        $this->progressLine(sprintf(
+            '%sLV catalog incomplete (%d of %d). New SKUs will use per-SKU Net32 lookups.',
+            $prefix,
+            count($this->lvOfferQtyBySku),
+            (int) ($result['totalResults'] ?? 0),
+        ), 'yellow');
     }
 
     /**
