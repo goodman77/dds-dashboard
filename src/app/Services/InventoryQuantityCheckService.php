@@ -364,16 +364,24 @@ class InventoryQuantityCheckService
                         if ($onProgress !== null) {
                             $totalPages = $totalResults > 0 ? (int) ceil($totalResults / 50) : 0;
                             $onProgress(
-                                sprintf(
-                                    'Downloading %s Net32 catalog — page %d%s (%d offers mapped)…',
-                                    $label,
-                                    $page,
-                                    $totalPages > 0 ? '/' . $totalPages : '',
-                                    $mappedCount,
-                                ),
+                                $pageReturned > 0
+                                    ? sprintf(
+                                        'Downloading %s Net32 catalog — page %d%s (%d offers mapped, limit %d)…',
+                                        $label,
+                                        $page,
+                                        $totalPages > 0 ? '/' . $totalPages : '',
+                                        $mappedCount,
+                                        $pageReturned,
+                                    )
+                                    : sprintf(
+                                        'Downloading %s Net32 catalog — waiting/retrying after page %d (%d offers mapped)…',
+                                        $label,
+                                        $page,
+                                        $mappedCount,
+                                    ),
                                 [
                                     'store'         => $store,
-                                    'phase'         => 'download_page',
+                                    'phase'         => $pageReturned > 0 ? 'download_page' : 'download_wait',
                                     'page'          => $page,
                                     'total_results' => $totalResults,
                                     'mapped'        => $mappedCount,

@@ -348,6 +348,10 @@ class ProductsResource
 
             // Prefer shrinking the page size before long cool-downs — this is the common failure.
             if ($items === [] && $expectMore) {
+                if ($onPage !== null) {
+                    $onPage($page, $totalResults, count($map), 0);
+                }
+
                 $reduced = $this->fetchOffersWithReducedLimit($afterVpCode, $activeLimit, $delaySeconds);
 
                 if ($reduced !== null) {
@@ -366,17 +370,29 @@ class ProductsResource
             }
 
             if ($items === [] && $expectMore) {
+                if ($onPage !== null) {
+                    $onPage($page, $totalResults, count($map), 0);
+                }
+
                 $pageData = $this->getOffersPageWithEmptyRetry($query, true, $delaySeconds);
                 $items    = $pageData['items'];
             }
 
             if ($items === [] && $expectMore && $afterVpCode !== null) {
+                if ($onPage !== null) {
+                    $onPage($page, $totalResults, count($map), 0);
+                }
+
                 $recovered = $this->recoverOffersAfterStuckCursor($afterVpCode, $activeLimit, $delaySeconds);
 
                 if ($recovered !== null) {
                     $pageData    = $recovered['page'];
                     $items       = $pageData['items'];
                     $afterVpCode = $recovered['after_vpCode'];
+
+                    if (! empty($recovered['limit'])) {
+                        $activeLimit = (int) $recovered['limit'];
+                    }
                 }
             }
 
@@ -439,6 +455,15 @@ class ProductsResource
             }
 
             $afterVpCode = $lastVpCode;
+
+            // After crawling a sticky zone at limit=1/5/10, try restoring a faster page size.
+            if ($activeLimit < $pageSize && $pageCount === $activeLimit) {
+                $restored = $this->tryRestoreCatalogLimit($afterVpCode, $pageSize, $activeLimit, $delaySeconds);
+
+                if ($restored !== null) {
+                    $activeLimit = $restored;
+                }
+            }
 
             if ($delaySeconds > 0 && $page < $maxPages && ($totalResults === 0 || $itemsSeen < $totalResults)) {
                 usleep((int) round($delaySeconds * 1_000_000));
@@ -615,12 +640,13 @@ class ProductsResource
     }
 
     /**
-     * Recover from a stuck empty cursor with a long cool-down, then a single numeric bump.
-     * Avoids spamming skip candidates (that worsens Net32 soft rate limits).
+     * Recover from a stuck empty cursor: try limit=1, coarse skips (e.g. 6-UL-2 → 6-UM),
+     * then a short cool-down + numeric bump. Avoids long freezes on soft-fail cursors.
      *
      * @return null|array{
      *     page: array{items: list<array<string, mixed>>, totalResults: int, totalReturned: int},
-     *     after_vpCode: string
+     *     after_vpCode: string,
+     *     limit?: int
      * }
      */
     private function recoverOffersAfterStuckCursor(
@@ -634,7 +660,68 @@ class ProductsResource
             return null;
         }
 
-        $cooldown = 45.0;
+        // Fast path: many sticky cursors only work at limit=1.
+        if ($pageSize > 1) {
+            $one = $this->fetchOffersWithReducedLimit($stuckCursor, $pageSize, $delaySeconds);
+
+            if ($one !== null) {
+                return [
+                    'page'         => $one['page'],
+                    'after_vpCode' => $stuckCursor,
+                    'limit'        => $one['limit'],
+                ];
+            }
+        }
+
+        foreach ($this->coarseSkipCandidates($stuckCursor) as $candidate) {
+            if ($delaySeconds > 0) {
+                usleep((int) round(max(1.5, $delaySeconds) * 1_000_000));
+            }
+
+            if (is_cli()) {
+                \CodeIgniter\CLI\CLI::write(sprintf(
+                    'Stuck Net32 catalog cursor %s — coarse skip after_vpCode=%s…',
+                    $stuckCursor,
+                    $candidate,
+                ), 'yellow');
+            }
+
+            foreach ([50, 10, 1] as $limit) {
+                $pageData = $this->getOffers([
+                    'limit'         => $limit,
+                    'after_vpCode'  => $candidate,
+                ]);
+
+                if ($pageData['items'] === []) {
+                    continue;
+                }
+
+                $first = trim((string) ($pageData['items'][0]['vpCode'] ?? ''));
+
+                if ($first === '' || strcasecmp($first, $stuckCursor) <= 0) {
+                    continue;
+                }
+
+                log_message(
+                    'warning',
+                    'Net32 catalog recovered by coarse skip {stuck} -> {candidate} (limit={limit}, first={first}).',
+                    [
+                        'stuck'     => $stuckCursor,
+                        'candidate' => $candidate,
+                        'limit'     => $limit,
+                        'first'     => $first,
+                    ],
+                );
+
+                return [
+                    'page'         => $pageData,
+                    'after_vpCode' => $candidate,
+                    'limit'        => $limit,
+                ];
+            }
+        }
+
+        $cooldown = 15.0;
 
         if (is_cli()) {
             \CodeIgniter\CLI\CLI::write(sprintf(
@@ -646,18 +733,18 @@ class ProductsResource
 
         usleep((int) round($cooldown * 1_000_000));
 
-        // Retry the original cursor a few times after the cool-down.
         $pageData = $this->getOffersPageWithEmptyRetry(
-            ['limit' => $pageSize, 'after_vpCode' => $stuckCursor],
+            ['limit' => max(1, min(50, $pageSize)), 'after_vpCode' => $stuckCursor],
             true,
-            max(8.0, $delaySeconds),
-            4,
+            max(5.0, $delaySeconds),
+            3,
         );
 
         if ($pageData['items'] !== []) {
             return [
                 'page'         => $pageData,
                 'after_vpCode' => $stuckCursor,
+                'limit'        => max(1, min(50, $pageSize)),
             ];
         }
 
@@ -675,13 +762,13 @@ class ProductsResource
             ), 'yellow');
         }
 
-        usleep((int) round(15.0 * 1_000_000));
+        usleep((int) round(5.0 * 1_000_000));
 
         $pageData = $this->getOffersPageWithEmptyRetry(
-            ['limit' => $pageSize, 'after_vpCode' => $bumped],
+            ['limit' => 1, 'after_vpCode' => $bumped],
             true,
-            max(8.0, $delaySeconds),
-            3,
+            max(5.0, $delaySeconds),
+            2,
         );
 
         if ($pageData['items'] === []) {
@@ -694,20 +781,84 @@ class ProductsResource
             return null;
         }
 
-        log_message(
-            'warning',
-            'Net32 catalog recovered by skipping cursor {stuck} -> {candidate} (first={first}).',
-            [
-                'stuck'     => $stuckCursor,
-                'candidate' => $bumped,
-                'first'     => $first,
-            ],
-        );
-
         return [
             'page'         => $pageData,
             'after_vpCode' => $bumped,
+            'limit'        => 1,
         ];
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function coarseSkipCandidates(string $cursor): array
+    {
+        $candidates = [];
+
+        // 6-UL-2 → 6-UM, 6-V, 6-Z (jump out of sticky letter runs).
+        if (preg_match('/^(\d+)-([A-Za-z]+)(.*)$/', $cursor, $m) === 1) {
+            $prefix  = $m[1] . '-';
+            $letters = strtoupper($m[2]);
+            $last    = substr($letters, -1);
+            $ord     = ord($last);
+
+            if ($ord >= ord('A') && $ord < ord('Z')) {
+                $candidates[] = $prefix . substr($letters, 0, -1) . chr($ord + 1);
+            }
+
+            if ($letters !== '') {
+                $firstOrd = ord($letters[0]);
+
+                if ($firstOrd >= ord('A') && $firstOrd < ord('Z')) {
+                    $candidates[] = $prefix . chr($firstOrd + 1);
+                }
+            }
+        }
+
+        // 6-UL-2 → 60, 7 (next numeric buckets that usually accept limit=50 again).
+        if (preg_match('/^(\d+)/', $cursor, $m) === 1) {
+            $n = (int) $m[1];
+            $candidates[] = (string) $n . '0';
+            $candidates[] = (string) ($n + 1);
+        }
+
+        return array_values(array_unique(array_filter(
+            $candidates,
+            static fn (string $value): bool => $value !== '' && strcasecmp($value, $cursor) !== 0,
+        )));
+    }
+
+    private function tryRestoreCatalogLimit(
+        string $afterVpCode,
+        int $targetLimit,
+        int $currentLimit,
+        float $delaySeconds,
+    ): ?int {
+        if ($currentLimit >= $targetLimit || $afterVpCode === '') {
+            return null;
+        }
+
+        if ($delaySeconds > 0) {
+            usleep((int) round($delaySeconds * 1_000_000));
+        }
+
+        $pageData = $this->getOffers([
+            'limit'        => $targetLimit,
+            'after_vpCode' => $afterVpCode,
+        ]);
+
+        if ($pageData['items'] === []) {
+            return null;
+        }
+
+        if (is_cli()) {
+            \CodeIgniter\CLI\CLI::write(sprintf(
+                'Net32 catalog limit restored to %d after sticky zone.',
+                $targetLimit,
+            ), 'green');
+        }
+
+        return $targetLimit;
     }
 
     private function bumpTrailingNumber(string $cursor): ?string
