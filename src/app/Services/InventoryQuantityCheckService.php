@@ -348,8 +348,9 @@ class InventoryQuantityCheckService
             }
 
             try {
+                // Use 50 (not 200): Net32 returns result:null for limit=200 at some cursors.
                 $result = $this->productsFor($store)->buildInventoryMap(
-                    200,
+                    50,
                     static function (
                         int $page,
                         int $totalResults,
@@ -361,7 +362,7 @@ class InventoryQuantityCheckService
                         }
 
                         if ($onProgress !== null) {
-                            $totalPages = $totalResults > 0 ? (int) ceil($totalResults / 200) : 0;
+                            $totalPages = $totalResults > 0 ? (int) ceil($totalResults / 50) : 0;
                             $onProgress(
                                 sprintf(
                                     'Downloading %s Net32 catalog — page %d%s (%d offers mapped)…',
@@ -480,6 +481,51 @@ class InventoryQuantityCheckService
             'cancelled'         => $cancelled,
             'download_seconds'  => round(microtime(true) - $started, 2),
         ];
+    }
+
+    /**
+     * Whether partial/full catalogs are safe to apply for this SKU without a live lookup.
+     *
+     * For complete store catalogs, absence means "not on that store".
+     * For incomplete catalogs, the SKU must appear in the map — otherwise we would
+     * falsely mark it missing and must fall back to a live products/offers lookup.
+     *
+     * @param array<string, array<string, int>> $catalogs
+     * @param array<string, bool> $downloaded
+     * @param array<string, array<string, mixed>> $storeStats
+     */
+    public function catalogCoversSku(
+        string $sku,
+        array $catalogs,
+        array $downloaded,
+        array $storeStats,
+    ): bool {
+        $sku = strtolower(trim($sku));
+
+        if ($sku === '') {
+            return false;
+        }
+
+        $anyDownloaded = false;
+
+        foreach (Net32Stores::ids() as $store) {
+            if (! ($downloaded[$store] ?? false)) {
+                continue;
+            }
+
+            $anyDownloaded = true;
+            $complete      = ! empty($storeStats[$store]['complete']);
+
+            if ($complete) {
+                continue;
+            }
+
+            if (! array_key_exists($sku, $catalogs[$store] ?? [])) {
+                return false;
+            }
+        }
+
+        return $anyDownloaded;
     }
 
     /**

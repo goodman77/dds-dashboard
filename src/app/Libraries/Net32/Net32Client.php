@@ -53,8 +53,50 @@ class Net32Client
         for ($attempt = 0; $attempt <= $maxRetries; $attempt++) {
             try {
                 $response = $this->http->request($method, ltrim($uri, '/'), $options);
+                $decoded  = $this->decodeResponse($response);
 
-                return $this->decodeResponse($response);
+                // Net32 sometimes returns HTTP 200 with an empty body during soft rate-limit
+                // windows (especially products/offers pagination). Treat like a 429 and retry
+                // instead of handing callers a fake end-of-list.
+                if (
+                    $decoded === null
+                    && strtoupper($method) === 'GET'
+                    && str_contains(ltrim($uri, '/'), 'products/offers')
+                    && $attempt < $maxRetries
+                ) {
+                    $waitSeconds = max(
+                        (float) $this->config->rateLimitRetryDelaySeconds,
+                        5.0,
+                    );
+
+                    log_message(
+                        'warning',
+                        'Net32 empty body for {method} {uri}. Retrying in {seconds}s ({attempt}/{max}).',
+                        [
+                            'method'  => strtoupper($method),
+                            'uri'     => $uri,
+                            'seconds' => $waitSeconds,
+                            'attempt' => $attempt + 1,
+                            'max'     => $maxRetries,
+                        ],
+                    );
+
+                    if (is_cli()) {
+                        CLI::write(sprintf(
+                            'Empty body on %s. Retrying in %.1fs (%d/%d)...',
+                            $uri,
+                            $waitSeconds,
+                            $attempt + 1,
+                            $maxRetries,
+                        ), 'yellow');
+                    }
+
+                    $this->sleepSeconds($waitSeconds);
+
+                    continue;
+                }
+
+                return $decoded;
             } catch (RequestException $exception) {
                 $apiException = $this->buildException($exception);
 

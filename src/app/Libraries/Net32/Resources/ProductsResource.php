@@ -201,7 +201,7 @@ class ProductsResource
         $page         = 0;
         $cancelled    = false;
         $afterVpCode  = null;
-        $pageSize     = max(1, min(200, $pageSize));
+        $pageSize     = max(1, min(50, $pageSize));
         $delaySeconds = max(0.0, $delaySeconds ?? (float) $this->config->requestDelaySeconds);
         $maxPages     = 500;
 
@@ -212,7 +212,10 @@ class ProductsResource
                 $query['after_vpCode'] = $afterVpCode;
             }
 
-            $pageData = $this->getOffers($query);
+            $expectMore = $afterVpCode !== null
+                && $allItems !== []
+                && ($totalResults === 0 || count($allItems) < $totalResults);
+            $pageData   = $this->getOffersPageWithEmptyRetry($query, $expectMore, $delaySeconds);
             $page++;
 
             if ($page === 1) {
@@ -236,7 +239,7 @@ class ProductsResource
                 break;
             }
 
-            if ($pageData['totalReturned'] < $pageSize) {
+            if (count($pageData['items']) < $pageSize) {
                 break;
             }
 
@@ -293,7 +296,7 @@ class ProductsResource
      *     pagination_supported: bool
      * }
      */
-    public function buildInventoryMap(int $pageSize = 200, ?callable $onPage = null, ?float $delaySeconds = null): array
+    public function buildInventoryMap(int $pageSize = 50, ?callable $onPage = null, ?float $delaySeconds = null): array
     {
         $map          = [];
         $totalResults = 0;
@@ -302,27 +305,87 @@ class ProductsResource
         $cancelled    = false;
         $paginationSupported = true;
         $afterVpCode  = null;
-        $pageSize     = max(1, min(200, $pageSize));
+        // Cap at 50: Net32 returns result:null for larger limits at some after_vpCode cursors.
+        $pageSize     = max(1, min(50, $pageSize));
+        $activeLimit  = $pageSize;
         $delaySeconds = max(0.0, $delaySeconds ?? (float) $this->config->requestDelaySeconds);
         $maxPages     = 500;
 
         do {
-            $query = ['limit' => $pageSize];
+            $query = ['limit' => $activeLimit];
 
             if ($afterVpCode !== null && $afterVpCode !== '') {
                 $query['after_vpCode'] = $afterVpCode;
             }
 
-            $pageData = $this->getOffers($query);
+            // Net32 sometimes returns HTTP 200 with result:null for large limits at certain
+            // cursors (limit=200 fails, limit<=50 works). Also empty bodies after 429 storms.
+            $expectMore = $afterVpCode !== null
+                && $itemsSeen > 0
+                && ($totalResults === 0 || $itemsSeen < $totalResults);
+            try {
+                $pageData = $this->getOffers($query);
+            } catch (Net32ApiException $exception) {
+                // Transient APIM blips (401/5xx) mid-catalog — cool down and retry once.
+                if (is_cli()) {
+                    \CodeIgniter\CLI\CLI::write(sprintf(
+                        'Net32 catalog page error (%s). Cooling down 10s then retrying…',
+                        $exception->getMessage(),
+                    ), 'yellow');
+                }
+
+                usleep(10_000_000);
+                $pageData = $this->getOffers($query);
+            }
+
             $page++;
 
             if ($page === 1) {
-                $totalResults = $pageData['totalResults'];
+                $totalResults = max($totalResults, $pageData['totalResults']);
             }
 
             $items = $pageData['items'];
 
+            // Prefer shrinking the page size before long cool-downs — this is the common failure.
+            if ($items === [] && $expectMore) {
+                $reduced = $this->fetchOffersWithReducedLimit($afterVpCode, $activeLimit, $delaySeconds);
+
+                if ($reduced !== null) {
+                    $pageData    = $reduced['page'];
+                    $items       = $pageData['items'];
+                    $activeLimit = $reduced['limit'];
+
+                    if (is_cli()) {
+                        \CodeIgniter\CLI\CLI::write(sprintf(
+                            'Net32 catalog limit reduced to %d after empty page (cursor %s).',
+                            $activeLimit,
+                            (string) $afterVpCode,
+                        ), 'yellow');
+                    }
+                }
+            }
+
+            if ($items === [] && $expectMore) {
+                $pageData = $this->getOffersPageWithEmptyRetry($query, true, $delaySeconds);
+                $items    = $pageData['items'];
+            }
+
+            if ($items === [] && $expectMore && $afterVpCode !== null) {
+                $recovered = $this->recoverOffersAfterStuckCursor($afterVpCode, $activeLimit, $delaySeconds);
+
+                if ($recovered !== null) {
+                    $pageData    = $recovered['page'];
+                    $items       = $pageData['items'];
+                    $afterVpCode = $recovered['after_vpCode'];
+                }
+            }
+
             if ($items === []) {
+                // Still empty after retries + limit reduction + recovery — mark incomplete.
+                if ($expectMore) {
+                    $paginationSupported = false;
+                }
+
                 break;
             }
 
@@ -365,7 +428,8 @@ class ProductsResource
                 break;
             }
 
-            if ($pageData['totalReturned'] < $pageSize || $lastVpCode === '') {
+            // Prefer item count over totalReturned — Net32 can report mismatched totals under load.
+            if ($pageCount < $activeLimit || $lastVpCode === '') {
                 break;
             }
 
@@ -381,8 +445,10 @@ class ProductsResource
             }
         } while (! $cancelled && $page < $maxPages && ($totalResults === 0 || $itemsSeen < $totalResults));
 
+        // Never treat an empty download as complete (e.g. page-1 empty body).
         $complete = ! $cancelled
             && $paginationSupported
+            && $itemsSeen > 0
             && ($totalResults === 0 || count($map) >= (int) floor($totalResults * 0.95));
 
         if (! $paginationSupported || ($totalResults > count($map) && $page <= 1)) {
@@ -441,6 +507,218 @@ class ProductsResource
     public function request(string $method, string $uri, array $options = []): array|null
     {
         return $this->client->request($method, $uri, $options);
+    }
+
+    /**
+     * Fetch one offers page, retrying empty payloads when more results are expected.
+     *
+     * Net32 occasionally answers with an empty body (or empty result set) after rate-limit
+     * storms even though the cursor is still valid. Blindly treating that as end-of-list
+     * truncates catalogs and forces a multi-hour per-SKU fallback.
+     *
+     * @param array<string, scalar|null> $query
+     *
+     * @return array{items: list<array<string, mixed>>, totalResults: int, totalReturned: int}
+     */
+    private function getOffersPageWithEmptyRetry(
+        array $query,
+        bool $expectMore,
+        float $delaySeconds,
+        int $maxEmptyRetries = 4,
+    ): array {
+        $pageData = $this->getOffers($query);
+
+        if (! $expectMore || $pageData['items'] !== []) {
+            return $pageData;
+        }
+
+        $maxEmptyRetries = max(1, $maxEmptyRetries);
+        $baseDelay       = $delaySeconds > 0 ? $delaySeconds : (float) $this->config->requestDelaySeconds;
+        // Empty 200s are usually a soft rate-limit window — wait, don't hammer.
+        $waitSeconds     = max(8.0, $baseDelay * 3.0);
+
+        for ($attempt = 1; $attempt <= $maxEmptyRetries; $attempt++) {
+            log_message(
+                'warning',
+                'Net32 empty offers page for after_vpCode={cursor}; retrying ({attempt}/{max}) in {seconds}s.',
+                [
+                    'cursor'  => (string) ($query['after_vpCode'] ?? ''),
+                    'attempt' => $attempt,
+                    'max'     => $maxEmptyRetries,
+                    'seconds' => $waitSeconds,
+                ],
+            );
+
+            if (is_cli()) {
+                \CodeIgniter\CLI\CLI::write(sprintf(
+                    'Empty Net32 catalog page (after_vpCode=%s). Cooling down %.1fs (%d/%d)...',
+                    (string) ($query['after_vpCode'] ?? ''),
+                    $waitSeconds,
+                    $attempt,
+                    $maxEmptyRetries,
+                ), 'yellow');
+            }
+
+            usleep((int) round($waitSeconds * 1_000_000));
+            $pageData = $this->getOffers($query);
+
+            if ($pageData['items'] !== []) {
+                return $pageData;
+            }
+
+            $waitSeconds = min(45.0, $waitSeconds + 5.0);
+        }
+
+        return $pageData;
+    }
+
+    /**
+     * Net32 may return result:null for larger limits at some cursors. Retry with smaller limits.
+     *
+     * @return null|array{
+     *     page: array{items: list<array<string, mixed>>, totalResults: int, totalReturned: int},
+     *     limit: int
+     * }
+     */
+    private function fetchOffersWithReducedLimit(
+        ?string $afterVpCode,
+        int $currentLimit,
+        float $delaySeconds,
+    ): ?array {
+        // Some Net32 cursors only succeed at limit=1 (result:null for 5+).
+        foreach ([50, 25, 10, 5, 1] as $limit) {
+            if ($limit >= $currentLimit) {
+                continue;
+            }
+
+            if ($delaySeconds > 0) {
+                usleep((int) round($delaySeconds * 1_000_000));
+            }
+
+            $query = ['limit' => $limit];
+
+            if ($afterVpCode !== null && $afterVpCode !== '') {
+                $query['after_vpCode'] = $afterVpCode;
+            }
+
+            $pageData = $this->getOffers($query);
+
+            if ($pageData['items'] !== []) {
+                return [
+                    'page'  => $pageData,
+                    'limit' => $limit,
+                ];
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Recover from a stuck empty cursor with a long cool-down, then a single numeric bump.
+     * Avoids spamming skip candidates (that worsens Net32 soft rate limits).
+     *
+     * @return null|array{
+     *     page: array{items: list<array<string, mixed>>, totalResults: int, totalReturned: int},
+     *     after_vpCode: string
+     * }
+     */
+    private function recoverOffersAfterStuckCursor(
+        string $stuckCursor,
+        int $pageSize,
+        float $delaySeconds,
+    ): ?array {
+        $stuckCursor = trim($stuckCursor);
+
+        if ($stuckCursor === '') {
+            return null;
+        }
+
+        $cooldown = 45.0;
+
+        if (is_cli()) {
+            \CodeIgniter\CLI\CLI::write(sprintf(
+                'Stuck Net32 catalog cursor %s — cooling down %.0fs then retrying…',
+                $stuckCursor,
+                $cooldown,
+            ), 'yellow');
+        }
+
+        usleep((int) round($cooldown * 1_000_000));
+
+        // Retry the original cursor a few times after the cool-down.
+        $pageData = $this->getOffersPageWithEmptyRetry(
+            ['limit' => $pageSize, 'after_vpCode' => $stuckCursor],
+            true,
+            max(8.0, $delaySeconds),
+            4,
+        );
+
+        if ($pageData['items'] !== []) {
+            return [
+                'page'         => $pageData,
+                'after_vpCode' => $stuckCursor,
+            ];
+        }
+
+        $bumped = $this->bumpTrailingNumber($stuckCursor);
+
+        if ($bumped === null) {
+            return null;
+        }
+
+        if (is_cli()) {
+            \CodeIgniter\CLI\CLI::write(sprintf(
+                'Stuck Net32 catalog cursor %s — trying bumped after_vpCode=%s…',
+                $stuckCursor,
+                $bumped,
+            ), 'yellow');
+        }
+
+        usleep((int) round(15.0 * 1_000_000));
+
+        $pageData = $this->getOffersPageWithEmptyRetry(
+            ['limit' => $pageSize, 'after_vpCode' => $bumped],
+            true,
+            max(8.0, $delaySeconds),
+            3,
+        );
+
+        if ($pageData['items'] === []) {
+            return null;
+        }
+
+        $first = trim((string) ($pageData['items'][0]['vpCode'] ?? ''));
+
+        if ($first === '' || strcasecmp($first, $stuckCursor) <= 0) {
+            return null;
+        }
+
+        log_message(
+            'warning',
+            'Net32 catalog recovered by skipping cursor {stuck} -> {candidate} (first={first}).',
+            [
+                'stuck'     => $stuckCursor,
+                'candidate' => $bumped,
+                'first'     => $first,
+            ],
+        );
+
+        return [
+            'page'         => $pageData,
+            'after_vpCode' => $bumped,
+        ];
+    }
+
+    private function bumpTrailingNumber(string $cursor): ?string
+    {
+        if (preg_match('/^(.*?)(\d+)([^\d]*)$/', $cursor, $m) !== 1) {
+            return null;
+        }
+
+        $bumped = $m[1] . ((string) ((int) $m[2] + 1)) . $m[3];
+
+        return $bumped !== $cursor ? $bumped : null;
     }
 
     /**

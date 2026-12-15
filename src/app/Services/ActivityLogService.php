@@ -471,6 +471,10 @@ class ActivityLogService
                 } else {
                     $message .= ' Per-SKU sync.';
                 }
+            } elseif ($syncMode === 'hybrid') {
+                $message .= $parts !== []
+                    ? ' Hybrid sync (partial catalog + live lookups; ' . implode(', ', $parts) . ').'
+                    : ' Hybrid sync (partial catalog + live lookups).';
             } elseif ($parts !== []) {
                 $message .= ' Bulk sync (' . implode(', ', $parts) . ').';
             } else {

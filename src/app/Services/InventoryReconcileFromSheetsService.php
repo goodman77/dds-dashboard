@@ -646,8 +646,9 @@ class InventoryReconcileFromSheetsService
         );
 
         try {
+            // limit=50 avoids Net32 result:null failures seen with limit=200 at some cursors.
             $result = $this->products->buildInventoryMap(
-                200,
+                50,
                 function (int $page, int $totalResults, int $mappedCount, int $_pageReturned) use ($prefix): bool {
                     $this->progressLine(sprintf(
                         '%sLV catalog page %d — %d offers mapped (of %d)…',

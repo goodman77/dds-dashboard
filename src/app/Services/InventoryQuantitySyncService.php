@@ -241,14 +241,15 @@ class InventoryQuantitySyncService
         $catalogsComplete = ! empty($catalogDownload['catalogs_complete']);
         $downloadSeconds  = $catalogDownload['download_seconds'] ?? null;
 
-        // Truncated catalogs must not drive "missing" — fall back to paced per-SKU lookups.
+        // Truncated catalogs must not drive "missing". Prefer hybrid: apply whatever the
+        // partial maps safely cover, and only live-lookup the remaining SKUs.
         if (! $catalogsComplete) {
             $reason = $errors !== []
                 ? 'Catalog download incomplete (' . implode(' ', array_slice($errors, 0, 2)) . ').'
-                : 'Net32 offers list pagination is unsupported (partial catalog).';
+                : 'Net32 offers catalog incomplete (empty page or truncated pagination).';
 
             $this->progressLine(
-                $reason . ' Falling back to per-SKU Net32 lookups…',
+                $reason . ' Using partial catalogs where safe, live lookups for the rest…',
                 'yellow',
             );
 
@@ -266,6 +267,8 @@ class InventoryQuantitySyncService
                 $storeStats,
                 $downloadSeconds,
                 $errors,
+                $catalogs,
+                $downloaded,
             );
         }
 
@@ -423,11 +426,13 @@ class InventoryQuantitySyncService
 
     /**
      * Per-SKU Net32 lookups (stores in parallel per SKU, delay between SKUs).
-     * Used when bulk catalog download is incomplete / pagination unsupported.
+     * Used for single-sheet sync, or as hybrid fallback when bulk catalogs are incomplete.
      *
      * @param list<array{sku: string, rows: list<array<string, mixed>>}> $groups
      * @param list<string> $seedErrors
      * @param array<string, mixed> $storeStats
+     * @param array<string, array<string, int>> $catalogs
+     * @param array<string, bool> $downloaded
      *
      * @return array<string, mixed>
      */
@@ -445,6 +450,8 @@ class InventoryQuantitySyncService
         array $storeStats,
         mixed $downloadSeconds,
         array $seedErrors = [],
+        array $catalogs = [],
+        array $downloaded = [],
     ): array {
         $processed  = 0;
         $updated    = 0;
@@ -453,9 +460,14 @@ class InventoryQuantitySyncService
         $errors     = $seedErrors;
         $reportRows = [];
         $startedAt  = microtime(true);
+        $hybrid     = $catalogs !== [] && $downloaded !== [];
+        $fromCatalog = 0;
+        $fromLive    = 0;
+        $checkedAt   = date('Y-m-d H:i:s');
 
         $this->progressLine(sprintf(
-            'Per-SKU Net32 sync for %d unique SKU(s) (%.1fs delay between SKUs)...',
+            '%s Net32 sync for %d unique SKU(s) (%.1fs delay between live lookups)...',
+            $hybrid ? 'Hybrid catalog/per-SKU' : 'Per-SKU',
             $total,
             $delaySeconds,
         ), 'cyan');
@@ -468,7 +480,8 @@ class InventoryQuantitySyncService
             max(1, $total),
             $scope,
             sprintf(
-                'Per-SKU Net32 lookups for %d unique SKU(s) / %d row(s) (%s)...',
+                '%s Net32 sync for %d unique SKU(s) / %d row(s) (%s)...',
+                $hybrid ? 'Hybrid' : 'Per-SKU',
                 $total,
                 $rowTotal,
                 $scopeLabel,
@@ -496,7 +509,14 @@ class InventoryQuantitySyncService
                 ? sprintf('%s (%d rows)', $sku, count($groupRows))
                 : $sku;
 
-            // Report before the API call so the panel leaves 0% while waiting on 429 retries.
+            $useCatalog = $hybrid && $this->quantityCheck->catalogCoversSku(
+                $sku,
+                $catalogs,
+                $downloaded,
+                $storeStats,
+            );
+
+            // Report before any live API call so the panel leaves 0% while waiting on 429 retries.
             $this->reportProgress(
                 $jobId,
                 $logId,
@@ -505,7 +525,8 @@ class InventoryQuantitySyncService
                 $total,
                 $scope,
                 sprintf(
-                    'Checking Net32 SKU %d of %d (%s): %s…',
+                    '%s Net32 SKU %d of %d (%s): %s…',
+                    $useCatalog ? 'Applying catalog for' : 'Checking',
                     $processed,
                     $total,
                     $scopeLabel,
@@ -518,19 +539,28 @@ class InventoryQuantitySyncService
                     'missing'   => $missing,
                     'errors'    => $errors,
                     'row_total' => $rowTotal,
-                    'sync_mode' => 'per_sku',
+                    'sync_mode' => $hybrid ? 'hybrid' : 'per_sku',
                 ],
             );
 
-            $lookup         = $this->quantityCheck->lookupSkuAcrossStores($sku);
+            $lookup         = null;
             $groupUpdated   = 0;
             $groupUnchanged = 0;
             $groupMissing   = 0;
             $groupErrors    = 0;
             $sampleResult   = null;
 
+            if ($useCatalog) {
+                $fromCatalog++;
+            } else {
+                $fromLive++;
+                $lookup = $this->quantityCheck->lookupSkuAcrossStores($sku);
+            }
+
             foreach ($groupRows as $row) {
-                $result       = $this->quantityCheck->applyLookupToRowForSync($row, $lookup);
+                $result = $useCatalog
+                    ? $this->quantityCheck->applyCatalogToRow($row, $catalogs, $downloaded, $checkedAt)
+                    : $this->quantityCheck->applyLookupToRowForSync($row, $lookup ?? []);
                 $sampleResult ??= $result;
                 $rowStatus    = 'unchanged';
 
@@ -566,16 +596,22 @@ class InventoryQuantitySyncService
                         (string) ($row['sheet_name'] ?? $scope),
                         (string) ($row['rack'] ?? ''),
                         (string) ($row['bin'] ?? ''),
-                        $this->liveQtyForReport($stores, 'lv'),
-                        $this->liveQtyForReport($stores, 'brook'),
-                        $this->liveQtyForReport($stores, 'coral'),
+                        $useCatalog
+                            ? $this->catalogQtyForReport($catalogs, $downloaded, 'lv', strtolower(trim($sku)))
+                            : $this->liveQtyForReport($stores, 'lv'),
+                        $useCatalog
+                            ? $this->catalogQtyForReport($catalogs, $downloaded, 'brook', strtolower(trim($sku)))
+                            : $this->liveQtyForReport($stores, 'brook'),
+                        $useCatalog
+                            ? $this->catalogQtyForReport($catalogs, $downloaded, 'coral', strtolower(trim($sku)))
+                            : $this->liveQtyForReport($stores, 'coral'),
                         (string) ((int) ($result['previous_quantity'] ?? $row['quantity'] ?? 0)),
                         array_key_exists('quantity', $result) ? (string) ((int) $result['quantity']) : '',
                         $rowStatus === 'missing'
                             ? 'Not found in Net32.'
                             : ($rowStatus === 'error'
                                 ? (string) ($result['message'] ?? 'Could not save Net32 quantities.')
-                                : ''),
+                                : ($useCatalog ? 'Applied from partial catalog.' : '')),
                     ];
                 }
             }
@@ -602,13 +638,14 @@ class InventoryQuantitySyncService
                 $total,
                 $scope,
                 sprintf(
-                    'Checked %d of %d unique SKUs in Net32 (%s) — updated %d, unchanged %d, not in Net32 %d.',
+                    'Checked %d of %d unique SKUs in Net32 (%s) — updated %d, unchanged %d, not in Net32 %d%s.',
                     $processed,
                     $total,
                     $scopeLabel,
                     $updated,
                     $unchanged,
                     $missing,
+                    $hybrid ? sprintf(' (catalog %d / live %d)', $fromCatalog, $fromLive) : '',
                 ),
                 [
                     'processed' => $processed,
@@ -617,11 +654,12 @@ class InventoryQuantitySyncService
                     'missing'   => $missing,
                     'errors'    => $errors,
                     'row_total' => $rowTotal,
-                    'sync_mode' => 'per_sku',
+                    'sync_mode' => $hybrid ? 'hybrid' : 'per_sku',
                 ],
             );
 
-            if ($delaySeconds > 0 && $processed < $total) {
+            // Only pace when we actually hit the live API for this SKU.
+            if (! $useCatalog && $delaySeconds > 0 && $processed < $total) {
                 usleep((int) round($delaySeconds * 1_000_000));
             }
         }
@@ -647,7 +685,9 @@ class InventoryQuantitySyncService
             'report_file'      => $report['report_file'],
             'report_filename'  => $report['report_filename'],
             'bulk'             => true,
-            'sync_mode'        => 'per_sku',
+            'sync_mode'        => $hybrid ? 'hybrid' : 'per_sku',
+            'catalog_hits'     => $fromCatalog,
+            'live_lookups'     => $fromLive,
             'store_stats'      => $storeStats,
             'download_seconds' => $downloadSeconds,
             'apply_seconds'    => $applySeconds,
