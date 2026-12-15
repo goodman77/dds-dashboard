@@ -470,14 +470,19 @@ class InventoryQuantitySyncJobService
             'status'           => 'running',
             'progress_message' => mb_substr($progressMessage, 0, 255),
             'result'           => array_merge($existing, [
-                'processed'   => $processed,
-                'total'       => $total,
-                'sheet_name'  => $sheetName,
-                'current_sku' => $progress['current_sku'] ?? null,
-                'updated'     => $progress['updated'] ?? ($existing['updated'] ?? 0),
-                'unchanged'   => $progress['unchanged'] ?? ($existing['unchanged'] ?? 0),
-                'missing'     => $progress['missing'] ?? ($existing['missing'] ?? 0),
-                'errors'      => $progress['errors'] ?? ($existing['errors'] ?? []),
+                'processed'         => $processed,
+                'total'             => $total,
+                'sheet_name'        => $sheetName,
+                'current_sku'       => $progress['current_sku'] ?? null,
+                'updated'           => $progress['updated'] ?? ($existing['updated'] ?? 0),
+                'unchanged'         => $progress['unchanged'] ?? ($existing['unchanged'] ?? 0),
+                'missing'           => $progress['missing'] ?? ($existing['missing'] ?? 0),
+                'errors'            => $progress['errors'] ?? ($existing['errors'] ?? []),
+                'phase'             => $progress['phase'] ?? ($existing['phase'] ?? null),
+                'download_percent'  => array_key_exists('download_percent', $progress)
+                    ? $progress['download_percent']
+                    : ($existing['download_percent'] ?? null),
+                'catalog'           => $progress['catalog'] ?? ($existing['catalog'] ?? null),
             ]),
         ]);
 
@@ -511,31 +516,44 @@ class InventoryQuantitySyncJobService
             return null;
         }
 
-        $progress = $this->decodeJsonField($job['result'] ?? null);
+        $progress = $this->decodeJsonField($job['result'] ?? null) ?? [];
         $errors   = $this->decodeJsonField($job['errors'] ?? null);
         $processed = (int) ($progress['processed'] ?? 0);
         $total     = (int) ($progress['total'] ?? 0);
         $isActive        = in_array($job['status'], ['queued', 'running'], true);
+        $phase           = (string) ($progress['phase'] ?? '');
+        $downloadPercent = isset($progress['download_percent']) ? (int) $progress['download_percent'] : null;
         $percent         = $this->calculateProgressPercent($processed, $total);
+
+        // Catalog download happens before any SKU is "processed" — use page-based percent.
+        if ($isActive && $downloadPercent !== null && ($phase === 'download' || ($processed <= 0 && $downloadPercent > 0))) {
+            $percent = max(1, min(99, $downloadPercent));
+        } elseif ($isActive && $phase === 'apply' && $downloadPercent !== null) {
+            $percent = max(1, min(99, $downloadPercent));
+        }
+
         $cancelRequested = ! empty($progress['cancel_requested']);
 
         return [
-            'job_id'           => (int) $job['id'],
-            'status'           => (string) $job['status'],
-            'is_active'        => $isActive,
-            'cancel_requested' => $cancelRequested,
-            'can_cancel'       => $isActive && ! $cancelRequested,
-            'sheet_name'       => (string) ($job['sheet_name'] ?? ''),
-            'progress_message' => (string) ($job['progress_message'] ?? ''),
-            'processed'        => $processed,
-            'total'            => $total,
-            'updated'          => (int) ($progress['updated'] ?? 0),
-            'unchanged'        => (int) ($progress['unchanged'] ?? 0),
-            'missing'          => (int) ($progress['missing'] ?? 0),
-            'percent'          => $percent,
-            'started_at'       => $job['started_at'] ?? null,
-            'finished_at'      => $job['finished_at'] ?? null,
-            'errors'           => is_array($errors) ? array_values($errors) : [],
+            'job_id'            => (int) $job['id'],
+            'status'            => (string) $job['status'],
+            'is_active'         => $isActive,
+            'cancel_requested'  => $cancelRequested,
+            'can_cancel'        => $isActive && ! $cancelRequested,
+            'sheet_name'        => (string) ($job['sheet_name'] ?? ''),
+            'progress_message'  => (string) ($job['progress_message'] ?? ''),
+            'processed'         => $processed,
+            'total'             => $total,
+            'updated'           => (int) ($progress['updated'] ?? 0),
+            'unchanged'         => (int) ($progress['unchanged'] ?? 0),
+            'missing'           => (int) ($progress['missing'] ?? 0),
+            'percent'           => $percent,
+            'phase'             => $phase,
+            'download_percent'  => $downloadPercent,
+            'catalog'           => is_array($progress['catalog'] ?? null) ? $progress['catalog'] : null,
+            'started_at'        => $job['started_at'] ?? null,
+            'finished_at'       => $job['finished_at'] ?? null,
+            'errors'            => is_array($errors) ? array_values($errors) : [],
         ];
     }
 

@@ -3269,8 +3269,11 @@ document.getElementById('shipstation-check-form')?.addEventListener('submit', fu
     function resolveQtySyncProgress(status) {
         const total = Number(status.total) || 0;
         const processed = Number(status.processed) || 0;
+        const phase = status.phase || '';
+        const catalog = status.catalog || {};
+        const downloadPercent = status.download_percent;
 
-        if (total <= 0) {
+        if (total <= 0 && (downloadPercent === null || downloadPercent === undefined)) {
             return {
                 completePercent: 0,
                 remainingPercent: 100,
@@ -3281,26 +3284,50 @@ document.getElementById('shipstation-check-form')?.addEventListener('submit', fu
         let completePercent = status.percent;
 
         if (completePercent === null || completePercent === undefined) {
-            completePercent = Math.floor((processed / total) * 100);
+            if (downloadPercent !== null && downloadPercent !== undefined) {
+                completePercent = Number(downloadPercent) || 0;
+            } else {
+                completePercent = total > 0 ? Math.floor((processed / total) * 100) : 0;
+            }
         }
 
-        if (processed >= total) {
+        if (status.status === 'completed' || (processed >= total && total > 0 && phase !== 'download')) {
             completePercent = 100;
-        } else if (processed > 0 && completePercent === 0) {
+        } else if ((processed > 0 || (downloadPercent !== null && downloadPercent !== undefined && Number(downloadPercent) > 0))
+            && completePercent === 0) {
             completePercent = 1;
         }
 
         completePercent = Math.max(0, Math.min(100, completePercent));
         const remainingPercent = Math.max(0, 100 - completePercent);
 
+        let label = completePercent + '% complete · ' + remainingPercent + '% remaining';
+
+        if (phase === 'download' || (processed <= 0 && downloadPercent !== null && downloadPercent !== undefined)) {
+            const page = Number(catalog.page) || 0;
+            const totalPages = Number(catalog.total_pages) || 0;
+            const mapped = Number(catalog.mapped) || 0;
+            const store = catalog.store ? String(catalog.store).toUpperCase() : 'Net32';
+            label += ' — downloading ' + store + ' catalog';
+            if (page > 0) {
+                label += totalPages > 0
+                    ? (' page ' + page + '/' + totalPages)
+                    : (' page ' + page);
+            }
+            if (mapped > 0) {
+                label += ' · ' + mapped + ' offers';
+            }
+        } else {
+            label += ' (' + processed + ' of ' + total + ' SKUs)'
+                + ' — updated ' + (Number(status.updated) || 0)
+                + ', unchanged ' + (Number(status.unchanged) || 0)
+                + ', not in Net32 ' + (Number(status.missing) || 0);
+        }
+
         return {
             completePercent: completePercent,
             remainingPercent: remainingPercent,
-            label: completePercent + '% complete · ' + remainingPercent + '% remaining'
-                + ' (' + processed + ' of ' + total + ' SKUs)'
-                + ' — updated ' + (Number(status.updated) || 0)
-                + ', unchanged ' + (Number(status.unchanged) || 0)
-                + ', not in Net32 ' + (Number(status.missing) || 0),
+            label: label,
         };
     }
 

@@ -330,7 +330,9 @@ class InventoryQuantityCheckService
         $cancelled = false;
         $delaySeconds = max(0.0, $delaySeconds ?? (float) $this->net32Config()->requestDelaySeconds);
 
-        foreach ($stores as $store) {
+        $storeCount = count($stores);
+
+        foreach ($stores as $storeIndex => $store) {
             if ($shouldCancel !== null && $shouldCancel()) {
                 $cancelled = true;
                 break;
@@ -342,8 +344,13 @@ class InventoryQuantityCheckService
 
             if ($onProgress !== null) {
                 $onProgress(sprintf('Downloading %s Net32 catalog…', $label), [
-                    'store' => $store,
-                    'phase' => 'download_start',
+                    'store'       => $store,
+                    'store_index' => $storeIndex,
+                    'store_count' => $storeCount,
+                    'phase'       => 'download_start',
+                    'page'        => 0,
+                    'mapped'      => 0,
+                    'total_results' => 0,
                 ]);
             }
 
@@ -356,7 +363,7 @@ class InventoryQuantityCheckService
                         int $totalResults,
                         int $mappedCount,
                         int $pageReturned,
-                    ) use ($onProgress, $shouldCancel, $store, $label): bool {
+                    ) use ($onProgress, $shouldCancel, $store, $label, $storeIndex, $storeCount): bool {
                         if ($shouldCancel !== null && $shouldCancel()) {
                             return false;
                         }
@@ -381,8 +388,11 @@ class InventoryQuantityCheckService
                                     ),
                                 [
                                     'store'         => $store,
+                                    'store_index'   => $storeIndex,
+                                    'store_count'   => $storeCount,
                                     'phase'         => $pageReturned > 0 ? 'download_page' : 'download_wait',
                                     'page'          => $page,
+                                    'total_pages'   => $totalPages,
                                     'total_results' => $totalResults,
                                     'mapped'        => $mappedCount,
                                     'page_returned' => $pageReturned,
@@ -439,11 +449,16 @@ class InventoryQuantityCheckService
                                 (int) ($result['totalResults'] ?? 0),
                             ),
                         [
-                            'store'    => $store,
-                            'phase'    => 'download_done',
-                            'offers'   => count($map),
-                            'pages'    => (int) ($result['pagesFetched'] ?? 0),
-                            'complete' => $complete,
+                            'store'         => $store,
+                            'store_index'   => $storeIndex,
+                            'store_count'   => $storeCount,
+                            'phase'         => 'download_done',
+                            'offers'        => count($map),
+                            'mapped'        => count($map),
+                            'pages'         => (int) ($result['pagesFetched'] ?? 0),
+                            'page'          => (int) ($result['pagesFetched'] ?? 0),
+                            'total_results' => (int) ($result['totalResults'] ?? 0),
+                            'complete'      => $complete,
                         ],
                     );
                 }

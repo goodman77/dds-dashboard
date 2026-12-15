@@ -346,13 +346,15 @@ class ProductsResource
 
             $items = $pageData['items'];
 
-            // Prefer shrinking the page size before long cool-downs — this is the common failure.
+            // Sticky Net32 cursors (~page 70 / ~3260 offers) return result:null for larger
+            // limits and can soft-fail even at limit=1 under load. Shrink limit, then coarse
+            // skip immediately — do NOT sit in long empty-page cool-downs (looks frozen).
             if ($items === [] && $expectMore) {
                 if ($onPage !== null) {
                     $onPage($page, $totalResults, count($map), 0);
                 }
 
-                $reduced = $this->fetchOffersWithReducedLimit($afterVpCode, $activeLimit, $delaySeconds);
+                $reduced = $this->fetchOffersWithReducedLimit($afterVpCode, $activeLimit, min(1.0, $delaySeconds));
 
                 if ($reduced !== null) {
                     $pageData    = $reduced['page'];
@@ -367,15 +369,6 @@ class ProductsResource
                         ), 'yellow');
                     }
                 }
-            }
-
-            if ($items === [] && $expectMore) {
-                if ($onPage !== null) {
-                    $onPage($page, $totalResults, count($map), 0);
-                }
-
-                $pageData = $this->getOffersPageWithEmptyRetry($query, true, $delaySeconds);
-                $items    = $pageData['items'];
             }
 
             if ($items === [] && $expectMore && $afterVpCode !== null) {
@@ -660,24 +653,9 @@ class ProductsResource
             return null;
         }
 
-        // Fast path: many sticky cursors only work at limit=1.
-        if ($pageSize > 1) {
-            $one = $this->fetchOffersWithReducedLimit($stuckCursor, $pageSize, $delaySeconds);
-
-            if ($one !== null) {
-                return [
-                    'page'         => $one['page'],
-                    'after_vpCode' => $stuckCursor,
-                    'limit'        => $one['limit'],
-                ];
-            }
-        }
-
+        // Prefer jumping out of sticky letter-runs immediately (e.g. 6-UL-* → 6-UM / 7).
+        // This is much faster than cooling down on the same cursor for minutes.
         foreach ($this->coarseSkipCandidates($stuckCursor) as $candidate) {
-            if ($delaySeconds > 0) {
-                usleep((int) round(max(1.5, $delaySeconds) * 1_000_000));
-            }
-
             if (is_cli()) {
                 \CodeIgniter\CLI\CLI::write(sprintf(
                     'Stuck Net32 catalog cursor %s — coarse skip after_vpCode=%s…',
@@ -686,11 +664,17 @@ class ProductsResource
                 ), 'yellow');
             }
 
+            usleep(500_000);
+
             foreach ([50, 10, 1] as $limit) {
-                $pageData = $this->getOffers([
-                    'limit'         => $limit,
-                    'after_vpCode'  => $candidate,
-                ]);
+                try {
+                    $pageData = $this->getOffers([
+                        'limit'        => $limit,
+                        'after_vpCode' => $candidate,
+                    ]);
+                } catch (Net32ApiException) {
+                    continue;
+                }
 
                 if ($pageData['items'] === []) {
                     continue;
@@ -721,33 +705,7 @@ class ProductsResource
             }
         }
 
-        $cooldown = 15.0;
-
-        if (is_cli()) {
-            \CodeIgniter\CLI\CLI::write(sprintf(
-                'Stuck Net32 catalog cursor %s — cooling down %.0fs then retrying…',
-                $stuckCursor,
-                $cooldown,
-            ), 'yellow');
-        }
-
-        usleep((int) round($cooldown * 1_000_000));
-
-        $pageData = $this->getOffersPageWithEmptyRetry(
-            ['limit' => max(1, min(50, $pageSize)), 'after_vpCode' => $stuckCursor],
-            true,
-            max(5.0, $delaySeconds),
-            3,
-        );
-
-        if ($pageData['items'] !== []) {
-            return [
-                'page'         => $pageData,
-                'after_vpCode' => $stuckCursor,
-                'limit'        => max(1, min(50, $pageSize)),
-            ];
-        }
-
+        // Last resort: one short retry on bumped cursor at limit=1.
         $bumped = $this->bumpTrailingNumber($stuckCursor);
 
         if ($bumped === null) {
@@ -762,14 +720,16 @@ class ProductsResource
             ), 'yellow');
         }
 
-        usleep((int) round(5.0 * 1_000_000));
+        usleep((int) round(max(2.0, $delaySeconds) * 1_000_000));
 
-        $pageData = $this->getOffersPageWithEmptyRetry(
-            ['limit' => 1, 'after_vpCode' => $bumped],
-            true,
-            max(5.0, $delaySeconds),
-            2,
-        );
+        try {
+            $pageData = $this->getOffers([
+                'limit'        => 1,
+                'after_vpCode' => $bumped,
+            ]);
+        } catch (Net32ApiException) {
+            return null;
+        }
 
         if ($pageData['items'] === []) {
             return null;
@@ -812,7 +772,18 @@ class ProductsResource
                 if ($firstOrd >= ord('A') && $firstOrd < ord('Z')) {
                     $candidates[] = $prefix . chr($firstOrd + 1);
                 }
+
+                // Also jump a couple letters ahead (UL → UN → UP).
+                if ($firstOrd >= ord('A') && $firstOrd < ord('X')) {
+                    $candidates[] = $prefix . chr($firstOrd + 2);
+                    $candidates[] = $prefix . chr($firstOrd + 3);
+                }
             }
+        }
+
+        // Known-good buckets from live probing around the page-70 sticky zone.
+        if (preg_match('/^6-/i', $cursor) === 1) {
+            array_push($candidates, '6-UM', '6-V', '6-Z', '60', '7');
         }
 
         // 6-UL-2 → 60, 7 (next numeric buckets that usually accept limit=50 again).
@@ -820,6 +791,7 @@ class ProductsResource
             $n = (int) $m[1];
             $candidates[] = (string) $n . '0';
             $candidates[] = (string) ($n + 1);
+            $candidates[] = (string) ($n + 2);
         }
 
         return array_values(array_unique(array_filter(

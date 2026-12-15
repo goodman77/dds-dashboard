@@ -204,6 +204,7 @@ class InventoryQuantitySyncService
                 $scope,
                 $rowTotal,
             ): void {
+                $downloadPercent = $this->estimateCatalogDownloadPercent($stats);
                 $this->progressLine($message, 'yellow');
                 $this->reportProgress(
                     $jobId,
@@ -214,12 +215,14 @@ class InventoryQuantitySyncService
                     $scope,
                     $message,
                     [
-                        'processed' => 0,
-                        'updated'   => 0,
-                        'unchanged' => 0,
-                        'missing'   => 0,
-                        'row_total' => $rowTotal,
-                        'catalog'   => $stats,
+                        'processed'         => 0,
+                        'updated'           => 0,
+                        'unchanged'         => 0,
+                        'missing'           => 0,
+                        'row_total'         => $rowTotal,
+                        'phase'             => 'download',
+                        'download_percent'  => $downloadPercent,
+                        'catalog'           => $stats,
                     ],
                 );
             },
@@ -279,6 +282,25 @@ class InventoryQuantitySyncService
             'Applying catalog quantities to %d unique SKU(s)...',
             $total,
         ), 'cyan');
+
+        $this->reportProgress(
+            $jobId,
+            $logId,
+            $pipelineImportJobId,
+            0,
+            max(1, $total),
+            $scope,
+            sprintf('Applying catalog quantities to %d unique SKU(s)...', $total),
+            [
+                'processed'        => 0,
+                'updated'          => 0,
+                'unchanged'        => 0,
+                'missing'          => 0,
+                'row_total'        => $rowTotal,
+                'phase'            => 'apply',
+                'download_percent' => 85,
+            ],
+        );
 
         foreach ($groups as $group) {
             if ($this->isSyncCancelled($jobId, $pipelineImportJobId)) {
@@ -384,14 +406,14 @@ class InventoryQuantitySyncService
                         $unchanged,
                         $missing,
                     ),
-                    [
+                    $this->withApplyProgressPercent([
                         'processed' => $processed,
                         'updated'   => $updated,
                         'unchanged' => $unchanged,
                         'missing'   => $missing,
                         'errors'    => $errors,
                         'row_total' => $rowTotal,
-                    ],
+                    ], $processed, $total),
                 );
             }
         }
@@ -919,17 +941,30 @@ class InventoryQuantitySyncService
             $extra = $counts === []
                 ? []
                 : [
-                    'net32_processed' => $counts['processed'] ?? $processed,
-                    'net32_updated'   => $counts['updated'] ?? 0,
-                    'net32_unchanged' => $counts['unchanged'] ?? 0,
-                    'net32_missing'   => $counts['missing'] ?? 0,
+                    'net32_processed'  => $counts['processed'] ?? $processed,
+                    'net32_updated'    => $counts['updated'] ?? 0,
+                    'net32_unchanged'  => $counts['unchanged'] ?? 0,
+                    'net32_missing'    => $counts['missing'] ?? 0,
+                    'phase'            => $counts['phase'] ?? null,
+                    'download_percent' => $counts['download_percent'] ?? null,
+                    'catalog'          => $counts['catalog'] ?? null,
                 ];
+
+            // During catalog download, drive pipeline counters from download percent
+            // so the reconcile UI bar moves before SKU apply starts.
+            $pipelineProcessed = $processed;
+            $pipelineTotal     = $total;
+
+            if (($counts['phase'] ?? '') === 'download' && isset($counts['download_percent'])) {
+                $pipelineProcessed = max(1, (int) $counts['download_percent']);
+                $pipelineTotal     = 100;
+            }
 
             service('inventoryImportJob')->updatePipelineProgress(
                 $pipelineImportJobId,
                 'net32',
-                $processed,
-                $total,
+                $pipelineProcessed,
+                $pipelineTotal,
                 $message,
                 $extra,
             );
@@ -964,6 +999,55 @@ class InventoryQuantitySyncService
     private function formatScopeLabel(string $scope): string
     {
         return $scope === self::ALL_SHEETS ? 'All sheets' : 'Sheet "' . $scope . '"';
+    }
+
+    /**
+     * Map multi-store catalog download into 1–85% so the UI bar moves during paging.
+     * Apply phase uses the remaining 15%.
+     *
+     * @param array<string, mixed> $stats
+     */
+    private function estimateCatalogDownloadPercent(array $stats): int
+    {
+        $storeCount = max(1, (int) ($stats['store_count'] ?? 1));
+        $storeIndex = max(0, min($storeCount - 1, (int) ($stats['store_index'] ?? 0)));
+        $phase      = (string) ($stats['phase'] ?? '');
+        $mapped     = max(0, (int) ($stats['mapped'] ?? ($stats['offers'] ?? 0)));
+        $totalResults = max(0, (int) ($stats['total_results'] ?? 0));
+        $page       = max(0, (int) ($stats['page'] ?? 0));
+        $totalPages = max(0, (int) ($stats['total_pages'] ?? 0));
+
+        $fraction = 0.0;
+
+        if ($phase === 'download_done') {
+            $fraction = 1.0;
+        } elseif ($phase === 'download_start') {
+            $fraction = 0.0;
+        } elseif ($totalResults > 0) {
+            $fraction = min(1.0, $mapped / $totalResults);
+        } elseif ($totalPages > 0 && $page > 0) {
+            $fraction = min(0.99, $page / $totalPages);
+        } elseif ($page > 0) {
+            $fraction = min(0.99, $page / 165);
+        }
+
+        $overall = (($storeIndex + $fraction) / $storeCount) * 85.0;
+
+        return max(1, min(85, (int) floor($overall)));
+    }
+
+    /**
+     * @param array<string, mixed> $counts
+     *
+     * @return array<string, mixed>
+     */
+    private function withApplyProgressPercent(array $counts, int $processed, int $total): array
+    {
+        $skuFraction = $total > 0 ? min(1.0, $processed / $total) : 0.0;
+        $counts['phase'] = 'apply';
+        $counts['download_percent'] = max(85, min(99, (int) floor(85 + ($skuFraction * 15))));
+
+        return $counts;
     }
 
     /**

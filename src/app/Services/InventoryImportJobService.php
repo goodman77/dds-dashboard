@@ -1273,11 +1273,31 @@ class InventoryImportJobService
             return null;
         }
 
-        $progress = $this->decodeJsonField($job['result'] ?? null);
+        $progress = $this->decodeJsonField($job['result'] ?? null) ?? [];
         $errors   = $this->decodeJsonField($job['errors'] ?? null);
         [$scanned, $total] = $this->resolveProgressCounters($progress, (string) $job['status']);
         $isActive = in_array($job['status'], ['queued', 'running'], true);
         $percent  = $this->calculateProgressPercent($scanned, $total);
+        $pipelinePhase = (string) ($progress['pipeline_phase'] ?? '');
+        $downloadPercent = isset($progress['download_percent']) ? (int) $progress['download_percent'] : null;
+
+        // Net32 catalog download: move the bar with page progress instead of sitting at 0%.
+        if (
+            $isActive
+            && $pipelinePhase === 'net32'
+            && $downloadPercent !== null
+            && ((string) ($progress['phase'] ?? '') === 'download' || $scanned <= 0)
+        ) {
+            $percent = max(1, min(99, $downloadPercent));
+        } elseif (
+            $isActive
+            && $pipelinePhase === 'net32'
+            && (string) ($progress['phase'] ?? '') === 'apply'
+            && $downloadPercent !== null
+        ) {
+            $percent = max(1, min(99, $downloadPercent));
+        }
+
         $cancelRequested = ! empty($progress['cancel_requested']);
 
         return [
@@ -1293,7 +1313,7 @@ class InventoryImportJobService
                 ? ! empty($progress['with_shopify'])
                 : ! empty($progress['with_net32']),
             'with_shipstation'   => ! empty($progress['with_shipstation']),
-            'pipeline_phase'     => (string) ($progress['pipeline_phase'] ?? ''),
+            'pipeline_phase'     => $pipelinePhase,
             'progress_message'   => (string) ($job['progress_message'] ?? ''),
             'scanned'            => $scanned,
             'total'              => $total,
@@ -1307,6 +1327,9 @@ class InventoryImportJobService
             'net32_updated'      => (int) ($progress['net32_updated'] ?? ($progress['net32']['updated'] ?? 0)),
             'shipstation_synced' => (int) ($progress['shipstation_synced'] ?? ($progress['shipstation']['synced'] ?? 0)),
             'percent'            => $percent,
+            'phase'              => (string) ($progress['phase'] ?? ''),
+            'download_percent'   => $downloadPercent,
+            'catalog'            => is_array($progress['catalog'] ?? null) ? $progress['catalog'] : null,
             'remaining_percent'  => $total > 0 ? max(0, 100 - $percent) : null,
             'started_at'         => $job['started_at'] ?? null,
             'finished_at'        => $job['finished_at'] ?? null,
