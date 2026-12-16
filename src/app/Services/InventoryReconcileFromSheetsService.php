@@ -30,6 +30,11 @@ class InventoryReconcileFromSheetsService
     /** @var list<list<string>> */
     private array $reportRows = [];
 
+    /** @var array<string, int>|null lowercase vpCode => LV qty from preloaded catalog */
+    private ?array $preloadedLvQtyBySku = null;
+
+    private bool $preloadedLvCatalogComplete = false;
+
     public function __construct(
         private readonly GoogleSheetsClient $sheets,
         private readonly InventoryModel $inventory,
@@ -53,6 +58,11 @@ class InventoryReconcileFromSheetsService
      *     sheet_names?: list<string>
      * }
      */
+    /**
+     * @param array<string, array<string, int>>|null $preloadedCatalogs store => (lowercase sku => qty)
+     * @param array<string, bool>|null $preloadedDownloaded store => downloaded?
+     * @param array<string, array<string, mixed>>|null $preloadedStoreStats
+     */
     public function reconcileFromGoogleSheets(
         ?string $onlySheet = null,
         ?float $delaySeconds = null,
@@ -61,6 +71,9 @@ class InventoryReconcileFromSheetsService
         bool $logActivity = true,
         ?int $jobId = null,
         bool $withReport = false,
+        ?array $preloadedCatalogs = null,
+        ?array $preloadedDownloaded = null,
+        ?array $preloadedStoreStats = null,
     ): array {
         $delaySeconds ??= (float) config('Net32')->requestDelaySeconds;
         $this->showProgress = $verbose && is_cli();
@@ -69,6 +82,20 @@ class InventoryReconcileFromSheetsService
         $syncedAt           = date('Y-m-d H:i:s');
         $this->lastJobPollScanned = 0;
         $this->lastJobPollAt      = 0.0;
+        $this->preloadedLvQtyBySku = null;
+        $this->preloadedLvCatalogComplete = false;
+
+        if (
+            is_array($preloadedCatalogs)
+            && is_array($preloadedDownloaded)
+            && ! empty($preloadedDownloaded['lv'])
+            && isset($preloadedCatalogs['lv'])
+            && is_array($preloadedCatalogs['lv'])
+        ) {
+            $this->preloadedLvQtyBySku        = $preloadedCatalogs['lv'];
+            $this->preloadedLvCatalogComplete = is_array($preloadedStoreStats)
+                && ! empty($preloadedStoreStats['lv']['complete']);
+        }
 
         $added      = 0;
         $updated    = 0;
@@ -585,19 +612,36 @@ class InventoryReconcileFromSheetsService
     }
 
     /**
-     * Resolve a brand-new sheet SKU against Net32 with a single LV offer lookup.
-     * New SKUs are rare during reconcile, so a per-SKU call (~seconds) is better
-     * than downloading the full LV catalog (~5–15 min) and freezing progress.
-     * Full catalog sync still runs later when Net32 qty sync is enabled.
+     * Resolve a brand-new sheet SKU against Net32.
+     * Prefer a preloaded LV catalog (reconcile + Net32 pipeline). Otherwise one live lookup.
      *
      * @return array{vpCode: string, name: string, description: string, quantity: int}|null
      */
     private function resolveNewSkuOffer(string $sku, float $delaySeconds): ?array
     {
         $sku = trim($sku);
+        $key = strtolower($sku);
 
-        if ($sku === '') {
+        if ($sku === '' || $key === '') {
             return null;
+        }
+
+        if ($this->preloadedLvQtyBySku !== null) {
+            if (array_key_exists($key, $this->preloadedLvQtyBySku)) {
+                return [
+                    'vpCode'      => $sku,
+                    'name'        => $sku,
+                    'description' => '',
+                    'quantity'    => max(0, (int) $this->preloadedLvQtyBySku[$key]),
+                ];
+            }
+
+            // Complete LV catalog miss => not sellable on LV.
+            if ($this->preloadedLvCatalogComplete) {
+                return null;
+            }
+
+            // Incomplete preload: fall through to live lookup.
         }
 
         $this->sleepBetweenRequests($delaySeconds);

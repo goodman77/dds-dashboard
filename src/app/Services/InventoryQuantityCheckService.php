@@ -564,7 +564,24 @@ class InventoryQuantityCheckService
      *     sku_net32_exists: bool
      * }
      */
-    public function applyCatalogToRow(array $row, array $catalogs, array $downloaded, string $checkedAt): array
+    /**
+     * Build the Net32 catalog apply payload for one inventory row (no DB write).
+     *
+     * @param array<string, array<string, int>> $catalogs
+     * @param array<string, bool> $downloaded
+     *
+     * @return array{
+     *     ok: bool,
+     *     updated: bool,
+     *     missing: bool,
+     *     quantity: int,
+     *     previous_quantity: int,
+     *     sku_net32_exists: bool,
+     *     row_id?: int,
+     *     update?: array<string, mixed>
+     * }
+     */
+    public function buildCatalogRowUpdate(array $row, array $catalogs, array $downloaded, string $checkedAt): array
     {
         $rowId            = (int) ($row['id'] ?? 0);
         $sku              = strtolower(trim((string) ($row['sku'] ?? '')));
@@ -581,7 +598,20 @@ class InventoryQuantityCheckService
             ];
         }
 
-        $update   = ['net32_checked_at' => $checkedAt];
+        // Keep identical keys on every row — CI4 updateBatch fails if keys differ
+        // (e.g. quantity only when LV is found), producing empty JOIN SQL.
+        $update = [
+            'id'                 => $rowId,
+            'net32_checked_at'   => $checkedAt,
+            'qty_lv'             => null,
+            'qty_brook'          => null,
+            'qty_coral'          => null,
+            'net32_exists_lv'    => 0,
+            'net32_exists_brook' => 0,
+            'net32_exists_coral' => 0,
+            'sku_net32_exists'   => 0,
+            'quantity'           => $previousQuantity,
+        ];
         $foundAny = false;
         $changed  = false;
 
@@ -614,7 +644,7 @@ class InventoryQuantityCheckService
             }
         }
 
-        if (array_key_exists('qty_lv', $update) && $update['qty_lv'] !== null) {
+        if ($update['qty_lv'] !== null) {
             $update['quantity'] = (int) $update['qty_lv'];
         }
 
@@ -624,25 +654,126 @@ class InventoryQuantityCheckService
             $changed = true;
         }
 
-        if (! $this->inventory->update($rowId, $update)) {
+        return [
+            'ok'                => true,
+            'updated'           => $changed,
+            'missing'           => ! $foundAny,
+            'quantity'          => (int) $update['quantity'],
+            'previous_quantity' => $previousQuantity,
+            'sku_net32_exists'  => $foundAny,
+            'row_id'            => $rowId,
+            'update'            => $update,
+        ];
+    }
+
+    public function applyCatalogToRow(array $row, array $catalogs, array $downloaded, string $checkedAt): array
+    {
+        $prepared = $this->buildCatalogRowUpdate($row, $catalogs, $downloaded, $checkedAt);
+
+        if (! ($prepared['ok'] ?? false) || ! isset($prepared['update'], $prepared['row_id'])) {
             return [
                 'ok'                => false,
                 'updated'           => false,
-                'missing'           => ! $foundAny,
-                'quantity'          => $previousQuantity,
-                'previous_quantity' => $previousQuantity,
-                'sku_net32_exists'  => $foundAny,
+                'missing'           => (bool) ($prepared['missing'] ?? false),
+                'quantity'          => (int) ($prepared['quantity'] ?? 0),
+                'previous_quantity' => (int) ($prepared['previous_quantity'] ?? 0),
+                'sku_net32_exists'  => (bool) ($prepared['sku_net32_exists'] ?? false),
+            ];
+        }
+
+        $update = $prepared['update'];
+        unset($update['id']);
+
+        if (! $this->inventory->update((int) $prepared['row_id'], $update)) {
+            return [
+                'ok'                => false,
+                'updated'           => false,
+                'missing'           => (bool) ($prepared['missing'] ?? false),
+                'quantity'          => (int) ($prepared['previous_quantity'] ?? 0),
+                'previous_quantity' => (int) ($prepared['previous_quantity'] ?? 0),
+                'sku_net32_exists'  => (bool) ($prepared['sku_net32_exists'] ?? false),
             ];
         }
 
         return [
             'ok'                => true,
-            'updated'           => $changed,
-            'missing'           => ! $foundAny,
-            'quantity'          => (int) ($update['quantity'] ?? $previousQuantity),
-            'previous_quantity' => $previousQuantity,
-            'sku_net32_exists'  => $foundAny,
+            'updated'           => (bool) ($prepared['updated'] ?? false),
+            'missing'           => (bool) ($prepared['missing'] ?? false),
+            'quantity'          => (int) ($prepared['quantity'] ?? 0),
+            'previous_quantity' => (int) ($prepared['previous_quantity'] ?? 0),
+            'sku_net32_exists'  => (bool) ($prepared['sku_net32_exists'] ?? false),
         ];
+    }
+
+    /**
+     * Persist many catalog apply payloads in one UPDATE batch (shared-hosting friendly chunks).
+     *
+     * @param list<array<string, mixed>> $updates each row must include id
+     */
+    public function applyCatalogUpdatesBatch(array $updates, int $chunkSize = 100): bool
+    {
+        if ($updates === []) {
+            return true;
+        }
+
+        $chunkSize = max(1, $chunkSize);
+        $db        = $this->inventory->db;
+        $table     = $this->inventory->getTable();
+
+        foreach (array_chunk($updates, $chunkSize) as $chunk) {
+            $normalized = $this->normalizeCatalogUpdateBatchRows($chunk);
+
+            if ($normalized === []) {
+                continue;
+            }
+
+            if ($db->table($table)->updateBatch($normalized, 'id') === false) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * Ensure every row in a batch shares the exact same column set (CI4 requirement).
+     *
+     * @param list<array<string, mixed>> $chunk
+     *
+     * @return list<array<string, mixed>>
+     */
+    private function normalizeCatalogUpdateBatchRows(array $chunk): array
+    {
+        $requiredKeys = [
+            'id',
+            'net32_checked_at',
+            'qty_lv',
+            'qty_brook',
+            'qty_coral',
+            'net32_exists_lv',
+            'net32_exists_brook',
+            'net32_exists_coral',
+            'sku_net32_exists',
+            'quantity',
+        ];
+
+        $normalized = [];
+
+        foreach ($chunk as $row) {
+            if (! is_array($row) || ! isset($row['id'])) {
+                continue;
+            }
+
+            $out = [];
+
+            foreach ($requiredKeys as $key) {
+                $out[$key] = array_key_exists($key, $row) ? $row[$key] : null;
+            }
+
+            $normalized[] = $out;
+        }
+
+        return $normalized;
     }
 
     /**

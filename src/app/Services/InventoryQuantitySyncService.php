@@ -42,6 +42,7 @@ class InventoryQuantitySyncService
         ?int $logId = null,
         ?int $pipelineImportJobId = null,
         bool $withReport = false,
+        ?array $preloadedCatalogDownload = null,
     ): array {
         $sheetName = trim($sheetName);
         $rows      = $this->inventory->findBySheetName($sheetName);
@@ -55,6 +56,7 @@ class InventoryQuantitySyncService
             $logId,
             $pipelineImportJobId,
             $withReport,
+            $preloadedCatalogDownload,
         );
     }
 
@@ -79,6 +81,7 @@ class InventoryQuantitySyncService
         ?int $logId = null,
         ?int $pipelineImportJobId = null,
         bool $withReport = false,
+        ?array $preloadedCatalogDownload = null,
     ): array {
         $rows = $this->inventory->findAllForQuantitySync();
 
@@ -91,6 +94,7 @@ class InventoryQuantitySyncService
             $logId,
             $pipelineImportJobId,
             $withReport,
+            $preloadedCatalogDownload,
         );
     }
 
@@ -108,6 +112,9 @@ class InventoryQuantitySyncService
      *     row_total: int
      * }
      */
+    /**
+     * @param array<string, mixed>|null $preloadedCatalogDownload from downloadConfiguredStoreCatalogs()
+     */
     private function syncRowsFromNet32(
         array $rows,
         string $scope,
@@ -117,6 +124,7 @@ class InventoryQuantitySyncService
         ?int $logId = null,
         ?int $pipelineImportJobId = null,
         bool $withReport = false,
+        ?array $preloadedCatalogDownload = null,
     ): array {
         $this->showProgress = $verbose && is_cli();
         $scopeLabel         = $this->formatScopeLabel($scope);
@@ -141,7 +149,7 @@ class InventoryQuantitySyncService
 
         // Single sheet (panel / one-tab reconcile): per-SKU lookups — faster than a full
         // catalog download for small scopes. All sheets / morning-night cron: catalog pages.
-        if ($scope !== self::ALL_SHEETS) {
+        if ($scope !== self::ALL_SHEETS && $preloadedCatalogDownload === null) {
             if ($this->showProgress) {
                 CLI::write(sprintf(
                     '%s: per-SKU Net32 sync for %d unique SKU(s) / %d row(s) against %s...',
@@ -179,56 +187,68 @@ class InventoryQuantitySyncService
             ), 'cyan');
         }
 
-        $this->reportProgress(
-            $jobId,
-            $logId,
-            $pipelineImportJobId,
-            0,
-            max(1, $total),
-            $scope,
-            sprintf(
-                'Downloading %s catalogs for %d unique SKU(s) / %d row(s) (%s)...',
-                $storeLabel !== '' ? $storeLabel : 'Net32',
-                $total,
-                $rowTotal,
-                $scopeLabel,
-            ),
-        );
-
-        $catalogDownload = $this->quantityCheck->downloadConfiguredStoreCatalogs(
-            function (string $message, array $stats = []) use (
+        if ($preloadedCatalogDownload !== null) {
+            $catalogDownload = $preloadedCatalogDownload;
+            $this->progressLine(
+                sprintf(
+                    'Reusing preloaded %s catalogs for %d unique SKU(s)...',
+                    $storeLabel !== '' ? $storeLabel : 'Net32',
+                    $total,
+                ),
+                'cyan',
+            );
+        } else {
+            $this->reportProgress(
                 $jobId,
                 $logId,
                 $pipelineImportJobId,
-                $total,
+                0,
+                max(1, $total),
                 $scope,
-                $rowTotal,
-            ): void {
-                $downloadPercent = $this->estimateCatalogDownloadPercent($stats);
-                $this->progressLine($message, 'yellow');
-                $this->reportProgress(
+                sprintf(
+                    'Downloading %s catalogs for %d unique SKU(s) / %d row(s) (%s)...',
+                    $storeLabel !== '' ? $storeLabel : 'Net32',
+                    $total,
+                    $rowTotal,
+                    $scopeLabel,
+                ),
+            );
+
+            $catalogDownload = $this->quantityCheck->downloadConfiguredStoreCatalogs(
+                function (string $message, array $stats = []) use (
                     $jobId,
                     $logId,
                     $pipelineImportJobId,
-                    0,
-                    max(1, $total),
+                    $total,
                     $scope,
-                    $message,
-                    [
-                        'processed'         => 0,
-                        'updated'           => 0,
-                        'unchanged'         => 0,
-                        'missing'           => 0,
-                        'row_total'         => $rowTotal,
-                        'phase'             => 'download',
-                        'download_percent'  => $downloadPercent,
-                        'catalog'           => $stats,
-                    ],
-                );
-            },
-            fn (): bool => $this->isSyncCancelled($jobId, $pipelineImportJobId),
-            $catalogDelay,
-        );
+                    $rowTotal,
+                ): void {
+                    $downloadPercent = $this->estimateCatalogDownloadPercent($stats);
+                    $this->progressLine($message, 'yellow');
+                    $this->reportProgress(
+                        $jobId,
+                        $logId,
+                        $pipelineImportJobId,
+                        0,
+                        max(1, $total),
+                        $scope,
+                        $message,
+                        [
+                            'processed'         => 0,
+                            'updated'           => 0,
+                            'unchanged'         => 0,
+                            'missing'           => 0,
+                            'row_total'         => $rowTotal,
+                            'phase'             => 'download',
+                            'download_percent'  => $downloadPercent,
+                            'catalog'           => $stats,
+                        ],
+                    );
+                },
+                fn (): bool => $this->isSyncCancelled($jobId, $pipelineImportJobId),
+                $catalogDelay,
+            );
+        }
 
         if (! empty($catalogDownload['cancelled'])) {
             return $this->cancelledResult($scope, $total, 0, 0, 0, 0, $catalogDownload['errors'] ?? []);
@@ -277,9 +297,11 @@ class InventoryQuantitySyncService
 
         $checkedAt      = date('Y-m-d H:i:s');
         $applyStartedAt = microtime(true);
+        $pendingUpdates = [];
+        $batchSize      = 100;
 
         $this->progressLine(sprintf(
-            'Applying catalog quantities to %d unique SKU(s)...',
+            'Applying catalog quantities to %d unique SKU(s) (batched DB updates)...',
             $total,
         ), 'cyan');
 
@@ -302,8 +324,25 @@ class InventoryQuantitySyncService
             ],
         );
 
+        $flushPendingUpdates = function () use (&$pendingUpdates, &$errors): bool {
+            if ($pendingUpdates === []) {
+                return true;
+            }
+
+            $ok = $this->quantityCheck->applyCatalogUpdatesBatch($pendingUpdates, 100);
+            $pendingUpdates = [];
+
+            if (! $ok) {
+                $errors[] = 'Could not save Net32 quantity batch update.';
+            }
+
+            return $ok;
+        };
+
         foreach ($groups as $group) {
             if ($this->isSyncCancelled($jobId, $pipelineImportJobId)) {
+                $flushPendingUpdates();
+
                 return $this->cancelledResult(
                     $scope,
                     $total,
@@ -330,28 +369,37 @@ class InventoryQuantitySyncService
             $sampleResult   = null;
 
             foreach ($groupRows as $row) {
-                $result       = $this->quantityCheck->applyCatalogToRow($row, $catalogs, $downloaded, $checkedAt);
-                $sampleResult ??= $result;
+                $prepared     = $this->quantityCheck->buildCatalogRowUpdate($row, $catalogs, $downloaded, $checkedAt);
+                $sampleResult ??= $prepared;
                 $rowStatus    = 'unchanged';
 
-                if (! ($result['ok'] ?? false)) {
+                if (! ($prepared['ok'] ?? false) || ! isset($prepared['update'])) {
                     $groupErrors++;
                     $rowStatus = 'error';
 
                     if ($groupErrors === 1) {
-                        $errors[] = sprintf('SKU %s: could not save Net32 quantities.', $sku);
+                        $errors[] = sprintf('SKU %s: could not prepare Net32 quantities.', $sku);
                     }
-                } elseif (! empty($result['missing'])) {
-                    $groupMissing++;
-                    $missing++;
-                    $rowStatus = 'missing';
-                } elseif (! empty($result['updated'])) {
-                    $groupUpdated++;
-                    $updated++;
-                    $rowStatus = 'updated';
                 } else {
-                    $groupUnchanged++;
-                    $unchanged++;
+                    $pendingUpdates[] = $prepared['update'];
+
+                    if (! empty($prepared['missing'])) {
+                        $groupMissing++;
+                        $missing++;
+                        $rowStatus = 'missing';
+                    } elseif (! empty($prepared['updated'])) {
+                        $groupUpdated++;
+                        $updated++;
+                        $rowStatus = 'updated';
+                    } else {
+                        $groupUnchanged++;
+                        $unchanged++;
+                    }
+                }
+
+                if (count($pendingUpdates) >= $batchSize && ! $flushPendingUpdates()) {
+                    $groupErrors++;
+                    $rowStatus = 'error';
                 }
 
                 if ($withReport) {
@@ -365,8 +413,8 @@ class InventoryQuantitySyncService
                         $this->catalogQtyForReport($catalogs, $downloaded, 'lv', $skuKey),
                         $this->catalogQtyForReport($catalogs, $downloaded, 'brook', $skuKey),
                         $this->catalogQtyForReport($catalogs, $downloaded, 'coral', $skuKey),
-                        (string) ((int) ($result['previous_quantity'] ?? $row['quantity'] ?? 0)),
-                        array_key_exists('quantity', $result) ? (string) ((int) $result['quantity']) : '',
+                        (string) ((int) ($prepared['previous_quantity'] ?? $row['quantity'] ?? 0)),
+                        array_key_exists('quantity', $prepared) ? (string) ((int) $prepared['quantity']) : '',
                         $rowStatus === 'missing'
                             ? 'Not found in downloaded Net32 catalogs.'
                             : ($rowStatus === 'error' ? 'Could not save Net32 quantities.' : ''),
@@ -418,6 +466,8 @@ class InventoryQuantitySyncService
             }
         }
 
+        $flushPendingUpdates();
+
         $applySeconds = round(microtime(true) - $applyStartedAt, 2);
         $report       = $this->writeQtySyncReport(
             $withReport,
@@ -439,7 +489,7 @@ class InventoryQuantitySyncService
             'report_file'      => $report['report_file'],
             'report_filename'  => $report['report_filename'],
             'bulk'             => true,
-            'sync_mode'        => 'catalog',
+            'sync_mode'        => 'catalog_batch',
             'store_stats'      => $storeStats,
             'download_seconds' => $downloadSeconds,
             'apply_seconds'    => $applySeconds,
@@ -1007,7 +1057,10 @@ class InventoryQuantitySyncService
      *
      * @param array<string, mixed> $stats
      */
-    private function estimateCatalogDownloadPercent(array $stats): int
+    /**
+     * @param array<string, mixed> $stats
+     */
+    public function estimateCatalogDownloadPercent(array $stats): int
     {
         $storeCount = max(1, (int) ($stats['store_count'] ?? 1));
         $storeIndex = max(0, min($storeCount - 1, (int) ($stats['store_index'] ?? 0)));

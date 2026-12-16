@@ -2788,17 +2788,28 @@ document.getElementById('shipstation-check-form')?.addEventListener('submit', fu
 
     function resolveImportProgress(status) {
         const pipelinePhase = status.pipeline_phase || '';
-        const isPipelinePhase = pipelinePhase === 'net32' || pipelinePhase === 'shipstation';
+        const isPipelinePhase = pipelinePhase === 'net32'
+            || pipelinePhase === 'net32_download'
+            || pipelinePhase === 'shipstation';
         const total = Number(status.total) || 0;
         const scanned = Number(status.scanned) || 0;
         const isReconcile = status.import_mode === 'reconcile';
+        const phase = status.phase || '';
+        const catalog = status.catalog || {};
+        const downloadPercent = status.download_percent;
+        const hasDownloadProgress = downloadPercent !== null && downloadPercent !== undefined
+            && (pipelinePhase === 'net32_download'
+                || pipelinePhase === 'net32'
+                || phase === 'download');
 
-        if (total <= 0) {
+        if (total <= 0 && !hasDownloadProgress) {
             let preparingLabel = status.status === 'queued'
                 ? 'Preparing sync...'
                 : 'Reading Google Sheets...';
 
-            if (pipelinePhase === 'net32') {
+            if (pipelinePhase === 'net32_download') {
+                preparingLabel = 'Downloading Net32 catalogs...';
+            } else if (pipelinePhase === 'net32') {
                 preparingLabel = 'Starting Net32 quantity sync...';
             } else if (pipelinePhase === 'shipstation') {
                 preparingLabel = 'Starting ShipStation location sync...';
@@ -2815,12 +2826,18 @@ document.getElementById('shipstation-check-form')?.addEventListener('submit', fu
         let completePercent = status.percent;
 
         if (completePercent === null || completePercent === undefined) {
-            completePercent = Math.floor((scanned / total) * 100);
+            if (hasDownloadProgress) {
+                completePercent = Number(downloadPercent) || 0;
+            } else if (total > 0) {
+                completePercent = Math.floor((scanned / total) * 100);
+            } else {
+                completePercent = 0;
+            }
         }
 
-        if (scanned >= total) {
+        if (total > 0 && scanned >= total && phase !== 'download' && pipelinePhase !== 'net32_download') {
             completePercent = 100;
-        } else if (scanned > 0 && completePercent === 0) {
+        } else if ((scanned > 0 || (hasDownloadProgress && Number(downloadPercent) > 0)) && completePercent === 0) {
             completePercent = 1;
         }
 
@@ -2831,12 +2848,30 @@ document.getElementById('shipstation-check-form')?.addEventListener('submit', fu
         let phasePrefix = '';
 
         if (isPipelinePhase) {
-            phasePrefix = pipelinePhase === 'net32'
-                ? 'Net32 quantities — '
-                : 'ShipStation locations — ';
+            if (pipelinePhase === 'net32_download') {
+                phasePrefix = 'Net32 catalogs — ';
+            } else if (pipelinePhase === 'net32') {
+                phasePrefix = 'Net32 quantities — ';
+            } else {
+                phasePrefix = 'ShipStation locations — ';
+            }
         }
 
-        if (isReconcile && !isPipelinePhase) {
+        if (hasDownloadProgress && (phase === 'download' || pipelinePhase === 'net32_download' || scanned <= 0)) {
+            const page = Number(catalog.page) || 0;
+            const totalPages = Number(catalog.total_pages) || 0;
+            const mapped = Number(catalog.mapped) || 0;
+            const store = catalog.store ? String(catalog.store).toUpperCase() : 'Net32';
+            statsSuffix = ' — downloading ' + store + ' catalog';
+            if (page > 0) {
+                statsSuffix += totalPages > 0
+                    ? (' page ' + page + '/' + totalPages)
+                    : (' page ' + page);
+            }
+            if (mapped > 0) {
+                statsSuffix += ' · ' + mapped + ' offers';
+            }
+        } else if (isReconcile && !isPipelinePhase) {
             statsSuffix = ' — added ' + (Number(status.added) || 0)
                 + ', updated ' + (Number(status.updated) || 0)
                 + ', removed ' + (Number(status.removed) || 0)
@@ -2851,12 +2886,16 @@ document.getElementById('shipstation-check-form')?.addEventListener('submit', fu
             statsSuffix = ' — imported ' + (Number(status.imported) || 0);
         }
 
+        const skuPart = total > 0
+            ? (' (' + scanned + ' of ' + total + ' SKUs, ' + remainingCount + ' left)')
+            : '';
+
         return {
             completePercent: completePercent,
             remainingPercent: remainingPercent,
             remainingCount: remainingCount,
             label: phasePrefix + completePercent + '% complete · ' + remainingPercent + '% remaining'
-                + ' (' + scanned + ' of ' + total + ' SKUs, ' + remainingCount + ' left)'
+                + skuPart
                 + statsSuffix,
         };
     }
@@ -2867,7 +2906,16 @@ document.getElementById('shipstation-check-form')?.addEventListener('submit', fu
         }
 
         const progress = resolveImportProgress(status);
-        const isPreparing = (Number(status.total) || 0) <= 0 && status.is_active;
+        const hasDownloadProgress = status.download_percent !== null
+            && status.download_percent !== undefined
+            && (
+                status.pipeline_phase === 'net32_download'
+                || status.pipeline_phase === 'net32'
+                || status.phase === 'download'
+            );
+        const isPreparing = (Number(status.total) || 0) <= 0
+            && status.is_active
+            && !hasDownloadProgress;
 
         if (progressBar) {
             if (isPreparing) {
@@ -3337,7 +3385,11 @@ document.getElementById('shipstation-check-form')?.addEventListener('submit', fu
         }
 
         const progress = resolveQtySyncProgress(status);
-        const isPreparing = (Number(status.total) || 0) <= 0 && status.is_active;
+        const hasDownloadProgress = status.download_percent !== null
+            && status.download_percent !== undefined;
+        const isPreparing = (Number(status.total) || 0) <= 0
+            && status.is_active
+            && !hasDownloadProgress;
 
         if (progressBar) {
             if (isPreparing) {

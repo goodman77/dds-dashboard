@@ -320,9 +320,65 @@ class InventoryImportJobService
         }
 
         try {
+            // All-sheets + Net32: download catalogs once up front, reuse for new-SKU
+            // checks during reconcile and for the Net32 apply phase (no second crawl).
+            $preloadedCatalogDownload = null;
+
+            if (
+                $mode === self::MODE_RECONCILE
+                && $withNet32
+                && $sheetName === null
+                && empty($jobMeta['reconcile_completed'])
+                && empty($jobMeta['net32_completed'])
+            ) {
+                $preloadedCatalogDownload = $this->downloadNet32CatalogsForPipeline($jobId);
+
+                if (! empty($preloadedCatalogDownload['cancelled'])) {
+                    $this->cancelJob(
+                        $jobId,
+                        $logId,
+                        sprintf(
+                            '%s: Pipeline cancelled during Net32 catalog download.',
+                            service('activityLog')->formatImportSheetLabel($sheetName),
+                        ),
+                        $sheetName,
+                        [
+                            'import_mode'     => $mode,
+                            'with_net32'      => true,
+                            'with_shopify'    => $withShopify,
+                            'with_shipstation'=> $withShipStation,
+                            'pipeline_phase'  => 'net32_download',
+                            'net32'           => $preloadedCatalogDownload,
+                        ],
+                        $mode,
+                    );
+
+                    return;
+                }
+            }
+
             if ($mode === self::MODE_RECONCILE && ! empty($jobMeta['reconcile_completed'])) {
                 $result = $this->extractStoredReconcileResult($jobMeta);
             } elseif ($mode === self::MODE_RECONCILE) {
+                if ($preloadedCatalogDownload !== null) {
+                    $downloadSeconds = $preloadedCatalogDownload['download_seconds'] ?? null;
+                    $this->updatePipelineProgress(
+                        $jobId,
+                        'reconcile',
+                        0,
+                        0,
+                        sprintf(
+                            '%s: Net32 catalogs ready%s. Reconciling Google Sheets...',
+                            service('activityLog')->formatImportSheetLabel($sheetName),
+                            $downloadSeconds !== null ? sprintf(' (%.0fs)', (float) $downloadSeconds) : '',
+                        ),
+                        [
+                            'phase'            => 'reconcile',
+                            'download_percent' => 85,
+                        ],
+                    );
+                }
+
                 $result = service('inventoryReconcile')->reconcileFromGoogleSheets(
                     $sheetName,
                     null,
@@ -331,6 +387,15 @@ class InventoryImportJobService
                     false,
                     $jobId,
                     $withReport,
+                    is_array($preloadedCatalogDownload['catalogs'] ?? null)
+                        ? $preloadedCatalogDownload['catalogs']
+                        : null,
+                    is_array($preloadedCatalogDownload['downloaded'] ?? null)
+                        ? $preloadedCatalogDownload['downloaded']
+                        : null,
+                    is_array($preloadedCatalogDownload['store_stats'] ?? null)
+                        ? $preloadedCatalogDownload['store_stats']
+                        : null,
                 );
             } else {
                 $result = $this->import->importFromGoogleSheets(
@@ -415,7 +480,12 @@ class InventoryImportJobService
 
             if ($mode === self::MODE_RECONCILE && $status !== 'failed') {
                 if ($withNet32 && ! $this->isCancelRequested($jobId) && empty($jobMeta['net32_completed'])) {
-                    $combinedResult['net32'] = $this->runNet32PipelinePhase($jobId, $sheetName, $withReport);
+                    $combinedResult['net32'] = $this->runNet32PipelinePhase(
+                        $jobId,
+                        $sheetName,
+                        $withReport,
+                        $preloadedCatalogDownload,
+                    );
                     $combinedResult['net32_completed'] = empty($combinedResult['net32']['cancelled']);
                 } elseif (! empty($jobMeta['net32'])) {
                     $combinedResult['net32'] = is_array($jobMeta['net32']) ? $jobMeta['net32'] : (array) $jobMeta['net32'];
@@ -739,22 +809,90 @@ class InventoryImportJobService
     }
 
     /**
+     * Download LV/Brook/Coral catalogs once for the reconcile+Net32 pipeline.
+     *
      * @return array<string, mixed>
      */
-    private function runNet32PipelinePhase(int $jobId, ?string $sheetName, bool $withReport = false): array
+    private function downloadNet32CatalogsForPipeline(int $jobId): array
     {
+        $scopeLabel = service('activityLog')->formatImportSheetLabel(null);
+        $this->updatePipelineProgress(
+            $jobId,
+            'net32_download',
+            0,
+            0,
+            sprintf('%s: Downloading Net32 catalogs before reconcile...', $scopeLabel),
+            [
+                'phase'            => 'download',
+                'download_percent' => 1,
+            ],
+        );
+
+        $qtySync = service('inventoryQtySync');
+
+        return service('inventoryQuantityCheck')->downloadConfiguredStoreCatalogs(
+            function (string $message, array $stats = []) use ($jobId, $qtySync): void {
+                $downloadPercent = $qtySync->estimateCatalogDownloadPercent($stats);
+                $this->updatePipelineProgress(
+                    $jobId,
+                    'net32_download',
+                    0,
+                    0,
+                    $message,
+                    [
+                        'phase'            => 'download',
+                        'download_percent' => $downloadPercent,
+                        'catalog'          => $stats,
+                    ],
+                );
+            },
+            fn (): bool => $this->isCancelRequested($jobId),
+            null,
+        );
+    }
+
+    /**
+     * @param array<string, mixed>|null $preloadedCatalogDownload
+     *
+     * @return array<string, mixed>
+     */
+    private function runNet32PipelinePhase(
+        int $jobId,
+        ?string $sheetName,
+        bool $withReport = false,
+        ?array $preloadedCatalogDownload = null,
+    ): array {
         $scopeLabel = service('activityLog')->formatImportSheetLabel($sheetName);
         $this->updatePipelineProgress(
             $jobId,
             'net32',
             0,
             0,
-            sprintf('%s: Syncing Net32 quantities...', $scopeLabel),
+            $preloadedCatalogDownload !== null
+                ? sprintf('%s: Applying Net32 catalog quantities...', $scopeLabel)
+                : sprintf('%s: Syncing Net32 quantities...', $scopeLabel),
         );
 
         $result = $sheetName === null
-            ? service('inventoryQtySync')->syncAllFromNet32(null, false, null, null, $jobId, $withReport)
-            : service('inventoryQtySync')->syncSheetFromNet32($sheetName, null, false, null, null, $jobId, $withReport);
+            ? service('inventoryQtySync')->syncAllFromNet32(
+                null,
+                false,
+                null,
+                null,
+                $jobId,
+                $withReport,
+                $preloadedCatalogDownload,
+            )
+            : service('inventoryQtySync')->syncSheetFromNet32(
+                $sheetName,
+                null,
+                false,
+                null,
+                null,
+                $jobId,
+                $withReport,
+                $preloadedCatalogDownload,
+            );
 
         $status = ($result['errors'] ?? []) !== [] && ($result['total'] ?? 0) === 0 ? 'failed' : 'completed';
         service('activityLog')->logInventoryQtySyncResult($result, $status);
@@ -1284,7 +1422,7 @@ class InventoryImportJobService
         // Net32 catalog download: move the bar with page progress instead of sitting at 0%.
         if (
             $isActive
-            && $pipelinePhase === 'net32'
+            && in_array($pipelinePhase, ['net32', 'net32_download'], true)
             && $downloadPercent !== null
             && ((string) ($progress['phase'] ?? '') === 'download' || $scanned <= 0)
         ) {
@@ -1330,7 +1468,7 @@ class InventoryImportJobService
             'phase'              => (string) ($progress['phase'] ?? ''),
             'download_percent'   => $downloadPercent,
             'catalog'            => is_array($progress['catalog'] ?? null) ? $progress['catalog'] : null,
-            'remaining_percent'  => $total > 0 ? max(0, 100 - $percent) : null,
+            'remaining_percent'  => max(0, 100 - $percent),
             'started_at'         => $job['started_at'] ?? null,
             'finished_at'        => $job['finished_at'] ?? null,
             'errors'             => is_array($errors) ? array_values($errors) : [],
@@ -1372,7 +1510,7 @@ class InventoryImportJobService
         $pipelineTotal = (int) ($progress['pipeline_total'] ?? 0);
 
         if (
-            in_array($pipelinePhase, ['net32', 'shipstation'], true)
+            in_array($pipelinePhase, ['net32', 'net32_download', 'shipstation'], true)
             && $pipelineTotal > 0
         ) {
             return [
